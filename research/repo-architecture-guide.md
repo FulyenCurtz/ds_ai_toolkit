@@ -46,5 +46,5 @@
 | **Live Prod Redshift MCP (`run_query`)** | Corporate DLP & indirect prompt-injection risk from free-text customer rows; zero-row `SVV_ALL_COLUMNS` YAMLs + `GRAIN_AND_JOINS.md` cover coding-time context safely. |
 | **Self-Hosted Multi-Vendor LLM Proxies / Per-Turn Auto-Routers** | Ops + security burden (`CVE-2026-42208`); cache-blind per-turn switching increases cost `2.1x–2.4x` via cold prefills. Stick to sanctioned corporate Copilot rails. |
 | **Heavyweight Scaffolding (Cookiecutter DS v2, Kedro, Great Expectations in `pytest`)** | Boilerplate folders and heavy config files confuse coding agents, slow inner `<2s` test loops, and get abandoned. |
-| **Git Submodules for `.github/skills/`** | Break PyCharm/Copilot indexing and cause teammate checkout errors; use flat synced `.github/skills/` instead. |
+| **Git Submodules / Duplicate Skill Directories** | Break PyCharm/IDE indexing, cause teammate checkout errors, and register duplicate slash commands in Copilot; use one flat synced skill folder (`.agents/skills/` or `.claude/skills/`) instead. |
 | **Local DVC (`.dvc/cache`) & Local `./mlruns/`** | Multi-GB disk duplication and workspace indexing noise; use S3 URI manifests + hosted tracking when needed. |

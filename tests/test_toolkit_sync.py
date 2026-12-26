@@ -1,11 +1,14 @@
 """Stdlib unit tests for scripts/toolkit_sync.py.
 
 Verifies:
-  - Clean overlay install + verify + uninstall round-trip (clean git status, zero .gitignore edits)
+  - Clean overlay install (`AGENTS.md` + `.agents/skills/`) + verify + uninstall round-trip
   - Refusal on git-tracked collisions (exit 2)
-  - Refusal on unmanaged untracked collisions (exit 2 — prevents silent overwrite/delete)
+  - Refusal on unmanaged untracked collisions (exit 2)
+  - Refusal on double-loading conflicts (coexisting `.github/copilot-instructions.md` or
+    duplicate skills across `.agents/skills`, `.claude/skills`, `.github/skills`)
+  - Claude Code preset (`--client claude --claude-bridge`) writes `.claude/skills/` + 1-line `@AGENTS.md`
   - Checksum-safe uninstall preserves locally edited skills/instructions unless --force
-  - Pre-existing unrelated .github/skills/ are untouched
+  - Pre-existing unrelated skills remain untouched
   - Tracked mode install works cleanly
 """
 
@@ -57,8 +60,7 @@ class ToolkitSyncTests(unittest.TestCase):
         shutil.rmtree(self.tmpdir, onerror=_force_remove_readonly)
 
     def test_overlay_install_verify_uninstall_roundtrip(self) -> None:
-        # Add an unrelated pre-existing skill that must stay untouched
-        other_skill = self.tmpdir / ".github" / "skills" / "team-custom" / "SKILL.md"
+        other_skill = self.tmpdir / ".agents" / "skills" / "team-custom" / "SKILL.md"
         other_skill.parent.mkdir(parents=True, exist_ok=True)
         other_skill.write_text("# custom skill\n", encoding="utf-8")
 
@@ -67,22 +69,20 @@ class ToolkitSyncTests(unittest.TestCase):
             ROOT,
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        self.assertTrue((self.tmpdir / ".github" / "copilot-instructions.md").is_file())
-        self.assertTrue((self.tmpdir / ".github" / "skills" / "cold-audit" / "SKILL.md").is_file())
+        self.assertTrue((self.tmpdir / "AGENTS.md").is_file())
+        self.assertTrue((self.tmpdir / ".agents" / "skills" / "cold-audit" / "SKILL.md").is_file())
         self.assertTrue((self.tmpdir / ".ds-toolkit" / "ds_context_pack.py").is_file())
         self.assertTrue(other_skill.is_file())
 
-        # Uninstall should preserve NEGATIVE_KNOWLEDGE.md by default and leave custom skill intact
         res_un = _run(
             [sys.executable, str(SYNC_SCRIPT), "uninstall", "--target-repo", str(self.tmpdir)],
             ROOT,
         )
         self.assertEqual(res_un.returncode, 0, res_un.stderr + res_un.stdout)
-        self.assertFalse((self.tmpdir / ".github" / "skills" / "cold-audit" / "SKILL.md").exists())
+        self.assertFalse((self.tmpdir / ".agents" / "skills" / "cold-audit" / "SKILL.md").exists())
         self.assertTrue((self.tmpdir / ".ds-toolkit" / "NEGATIVE_KNOWLEDGE.md").is_file())
         self.assertTrue(other_skill.is_file())
 
-        # Purge notes cleans .ds-toolkit completely
         res_purge = _run(
             [
                 sys.executable,
@@ -98,8 +98,62 @@ class ToolkitSyncTests(unittest.TestCase):
         self.assertFalse((self.tmpdir / ".ds-toolkit").exists())
         self.assertTrue(other_skill.is_file())
 
+    def test_claude_client_with_one_line_bridge(self) -> None:
+        res = _run(
+            [
+                sys.executable,
+                str(SYNC_SCRIPT),
+                "install",
+                "--client",
+                "claude",
+                "--claude-bridge",
+                "--target-repo",
+                str(self.tmpdir),
+                "--verify",
+            ],
+            ROOT,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertTrue((self.tmpdir / "AGENTS.md").is_file())
+        self.assertEqual((self.tmpdir / "CLAUDE.md").read_text(encoding="utf-8").strip(), "@AGENTS.md")
+        self.assertTrue((self.tmpdir / ".claude" / "skills" / "cold-audit" / "SKILL.md").is_file())
+        self.assertFalse((self.tmpdir / ".agents").exists())
+
+        # Corrupting CLAUDE.md with full duplicate instructions MUST fail verify
+        (self.tmpdir / "CLAUDE.md").write_text("# Duplicate full rules\n", encoding="utf-8")
+        res_bad = _run(
+            [sys.executable, str(SYNC_SCRIPT), "verify", "--target-repo", str(self.tmpdir)],
+            ROOT,
+        )
+        self.assertEqual(res_bad.returncode, 1, res_bad.stderr + res_bad.stdout)
+
+    def test_refuses_double_loading_copilot_instructions_conflict(self) -> None:
+        legacy = self.tmpdir / ".github" / "copilot-instructions.md"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text("# legacy copilot instructions\n", encoding="utf-8")
+
+        res = _run(
+            [sys.executable, str(SYNC_SCRIPT), "install", "--target-repo", str(self.tmpdir)],
+            ROOT,
+        )
+        self.assertEqual(res.returncode, 2, res.stderr + res.stdout)
+        self.assertIn("double-load", res.stderr.lower())
+
+    def test_refuses_duplicate_skill_across_directories(self) -> None:
+        existing_gh = self.tmpdir / ".github" / "skills" / "cold-audit" / "SKILL.md"
+        existing_gh.parent.mkdir(parents=True, exist_ok=True)
+        existing_gh.write_text("# old github skill\n", encoding="utf-8")
+
+        # Trying to install into .agents/skills/ when .github/skills/cold-audit exists MUST refuse
+        res = _run(
+            [sys.executable, str(SYNC_SCRIPT), "install", "--target-repo", str(self.tmpdir)],
+            ROOT,
+        )
+        self.assertEqual(res.returncode, 2, res.stderr + res.stdout)
+        self.assertIn("duplicate", res.stderr.lower())
+
     def test_refuses_unmanaged_untracked_skill_collision(self) -> None:
-        existing = self.tmpdir / ".github" / "skills" / "cold-audit" / "SKILL.md"
+        existing = self.tmpdir / ".agents" / "skills" / "cold-audit" / "SKILL.md"
         existing.parent.mkdir(parents=True, exist_ok=True)
         existing.write_text("# user private unmanaged cold-audit\n", encoding="utf-8")
 
@@ -108,15 +162,13 @@ class ToolkitSyncTests(unittest.TestCase):
             ROOT,
         )
         self.assertEqual(res.returncode, 2, res.stderr + res.stdout)
-        # Must NOT have overwritten the user's file
         self.assertIn("user private unmanaged", existing.read_text(encoding="utf-8"))
 
     def test_refuses_git_tracked_collision_in_overlay_mode(self) -> None:
-        inst = self.tmpdir / ".github" / "copilot-instructions.md"
-        inst.parent.mkdir(parents=True, exist_ok=True)
+        inst = self.tmpdir / "AGENTS.md"
         inst.write_text("# company tracked instructions\n", encoding="utf-8")
-        _run(["git", "add", ".github/copilot-instructions.md"], self.tmpdir)
-        _run(["git", "commit", "-m", "add tracked instructions"], self.tmpdir)
+        _run(["git", "add", "AGENTS.md"], self.tmpdir)
+        _run(["git", "commit", "-m", "add tracked AGENTS.md"], self.tmpdir)
 
         res = _run(
             [sys.executable, str(SYNC_SCRIPT), "install", "--target-repo", str(self.tmpdir)],
@@ -131,8 +183,7 @@ class ToolkitSyncTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
-        # Teammate edits installed copilot-instructions.md locally
-        inst = self.tmpdir / ".github" / "copilot-instructions.md"
+        inst = self.tmpdir / "AGENTS.md"
         inst.write_text(inst.read_text(encoding="utf-8") + "\n- Custom local team note\n", encoding="utf-8")
 
         res_un = _run(
@@ -140,11 +191,9 @@ class ToolkitSyncTests(unittest.TestCase):
             ROOT,
         )
         self.assertEqual(res_un.returncode, 0, res_un.stderr + res_un.stdout)
-        # Locally edited file MUST be preserved without --force
         self.assertTrue(inst.is_file())
         self.assertIn("Custom local team note", inst.read_text(encoding="utf-8"))
 
-        # With --force, uninstall removes it cleanly
         res_force = _run(
             [
                 sys.executable,
@@ -175,9 +224,8 @@ class ToolkitSyncTests(unittest.TestCase):
             ROOT,
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        self.assertTrue((self.tmpdir / ".github" / "copilot-instructions.md").is_file())
-        # In tracked mode, .github/copilot-instructions.md is NOT git-ignored
-        rc_ign = _run(["git", "check-ignore", "-q", ".github/copilot-instructions.md"], self.tmpdir).returncode
+        self.assertTrue((self.tmpdir / "AGENTS.md").is_file())
+        rc_ign = _run(["git", "check-ignore", "-q", "AGENTS.md"], self.tmpdir).returncode
         self.assertNotEqual(rc_ign, 0)
 
 

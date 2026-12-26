@@ -176,9 +176,12 @@ def load_skill_body(repo: Path, skill_name: str) -> Tuple[str, Path]:
         raise ValueError(
             f"Invalid --with-skill name '{skill_name}'. Use lowercase letters, digits, hyphens, or underscores only."
         )
+    toolkit_root = Path(__file__).resolve().parent.parent
     candidates = [
+        repo / ".agents" / "skills" / name / "SKILL.md",
+        repo / ".claude" / "skills" / name / "SKILL.md",
         repo / ".github" / "skills" / name / "SKILL.md",
-        Path(__file__).resolve().parent.parent / ".github" / "skills" / name / "SKILL.md",
+        toolkit_root / ".agents" / "skills" / name / "SKILL.md",
     ]
     for cand in candidates:
         if cand.is_file():
@@ -581,7 +584,7 @@ def build_packet(args: argparse.Namespace) -> Tuple[str, int, Dict[str, int], Li
         ]
         if skill_name:
             meta_lines.append(
-                f"- **Embedded Skill:** `/{skill_name}` (YAML frontmatter stripped for 1-paste Ask-mode use)"
+                f"- **Embedded Skill:** `/{skill_name}` (YAML frontmatter stripped for 1-paste read-only review)"
             )
 
         sections: List[str] = []

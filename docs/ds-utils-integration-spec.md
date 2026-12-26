@@ -42,7 +42,7 @@ Graduate [`scripts/export_redshift_schema.py`](../scripts/export_redshift_schema
 
 Because `ds_utils` installs into `.venv` / `site-packages` (gitignored and excluded from IDE search), coding agents inside project repos cannot easily discover its helpers unless you expose a tiny contract:
 1. Add an empty **`py.typed`** marker and type hints on public functions so IDE LSP / linters catch hallucinated arguments immediately.
-2. Bundle a **`<60`-line `API_SUMMARY.md`** inside the package and expose **`ds_utils.api_summary() -> str`** so `.github/copilot-instructions.md` can point agents at one 0-discovery command:
+2. Bundle a **`<60`-line `API_SUMMARY.md`** inside the package and expose **`ds_utils.api_summary() -> str`** so root `AGENTS.md` can point any coding agent (Copilot, Codex, or Claude Code) at one 0-discovery command:
    ```bash
    python -c "import ds_utils; print(ds_utils.api_summary())"
    ```

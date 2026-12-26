@@ -183,6 +183,39 @@ class ContextPackTests(unittest.TestCase):
         self.assertEqual(res_sec.returncode, 3, res_sec.stderr + res_sec.stdout)
         self.assertFalse(blocked_out.exists())
 
+    def test_with_skill_loads_from_agents_or_claude_skill_dirs(self) -> None:
+        (self.tmpdir / "src" / "features.py").write_text("def feat(x):\n    return x + 5\n", encoding="utf-8")
+        _run(["git", "add", "src/features.py"], self.tmpdir)
+        _run(["git", "commit", "-m", "add 5"], self.tmpdir)
+
+        # Place a custom skill inside .claude/skills/ to verify cross-client skill lookup
+        cskill = self.tmpdir / ".claude" / "skills" / "cold-audit" / "SKILL.md"
+        cskill.parent.mkdir(parents=True, exist_ok=True)
+        cskill.write_text("---\nname: cold-audit\n---\nCLAUDE_DIR_MARKER\n", encoding="utf-8")
+
+        out_file = self.tmpdir / "packet_skill.md"
+        res = _run(
+            [
+                sys.executable,
+                str(PACK_SCRIPT),
+                "--repo",
+                str(self.tmpdir),
+                "--base",
+                "main",
+                "--intent",
+                "Add 5",
+                "--eval-note",
+                "pytest: 1 passed",
+                "--with-skill",
+                "cold-audit",
+                "--out",
+                str(out_file),
+            ],
+            ROOT,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertIn("CLAUDE_DIR_MARKER", out_file.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,7 +25,7 @@ jobs:
         run: python -m unittest discover -s tests -p "test_*.py" -v
       - name: Verify offline ML/SQL exercise grader self-test
         run: python examples/ml-slice-and-leakage-check/check_invariants.py --self-test
-      - name: Check toolkit instruction line cap & flat skills
+      - name: Check canonical AGENTS.md line cap, zero conflicts & flat skills
         run: |
-          python -c "from pathlib import Path; n = len(Path('.github/copilot-instructions.md').read_text(encoding='utf-8').splitlines()); assert n < 60, f'Too long: {n}'; print(f'copilot-instructions.md: {n}/60 lines')"
-          python -c "from pathlib import Path; skills = list(Path('.github/skills').rglob('SKILL.md')); assert all(len(p.relative_to('.github/skills').parts) == 2 for p in skills), f'Nested skills found: {skills}'; print(f'Flat skills OK: {len(skills)}')"
+          python -c "from pathlib import Path; n = len(Path('AGENTS.md').read_text(encoding='utf-8').splitlines()); assert n < 60, f'Too long: {n}'; assert not Path('.github/copilot-instructions.md').exists(), 'Duplicate copilot-instructions.md'; assert not Path('CLAUDE.md').exists(), 'Unexpected CLAUDE.md'; print(f'AGENTS.md: {n}/60 lines')"
+          python -c "from pathlib import Path; skills = list(Path('.agents/skills').rglob('SKILL.md')); assert len(skills) == 3 and all(len(p.relative_to('.agents/skills').parts) == 2 for p in skills), f'Skill issue: {skills}'; assert not Path('.github/skills').exists() and not Path('.claude/skills').exists(), 'Duplicate skill dirs'; print(f'Flat .agents/skills OK: {len(skills)}')"

@@ -22,8 +22,8 @@
   - **Chakrabarti (`arXiv:2608.11095`, 2026):** Without deletion rationale, context files grow monotonically (`+226%`); adding **1-line inline rationale comments** cut bloat dramatically and improved adherence.
   - **Shanto et al. (`arXiv:2611.02383`, 2026) & SkillsBench (`arXiv:2602.12670`, 2026):** Over 40% of popular repos duplicate multiple context formats (with 16% contradicting each other). Curated flat `SKILL.md` skills (`<=3`) lifted pass rates significantly (`33.9% -> 50.5%`), whereas auto-generated skills hurt.
 - **Team defaults derived *(local operational cutoffs)*:**
-  - Maintain **one** always-on file (`.github/copilot-instructions.md`), kept strictly `<60` lines with 1-line inline rationale comments (no duplicate `AGENTS.md` or `CLAUDE.md`).
-  - Ship **3** curated, flat `.github/skills/<name>/SKILL.md` skills (Copilot CLI silently ignores nested skill subdirectories).
+  - Maintain **one** canonical always-on file (root `AGENTS.md`), kept strictly `<60` lines with 1-line inline rationale comments—never coexist with `.github/copilot-instructions.md` or a full `CLAUDE.md` (prevents additive double-loading in Copilot).
+  - Ship **3** curated, flat Agent Skills in **one** directory (`.agents/skills/` default for Copilot + Codex, or `.claude/skills/` for Claude Code + Copilot—never duplicated across directories).
   - Give temporary data workarounds explicit `<!--perishable: YYYY-MM-DD | expiry: ...-->` tags in `NEGATIVE_KNOWLEDGE.md`, and graduate permanent verified traps into shared docs/tests.
 
 ---

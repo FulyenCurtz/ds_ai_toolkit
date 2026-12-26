@@ -8,9 +8,9 @@ Use this starter for **new ML repos** (e.g., a new core model or market-specific
 ├── .python-version
 ├── pyproject.toml              # Based on this starter; pin immutable ds-utils tag in [tool.uv.sources]
 ├── uv.lock                     # Commit for cross-workstation & CI determinism
+├── AGENTS.md                   # Synced via `toolkit_sync.py install --mode tracked` (<60 lines)
+├── .agents/skills/             # Flat cold-audit, hostile-check, rollover (or .claude/skills/ via --client claude)
 ├── .github/
-│   ├── copilot-instructions.md # Synced via `toolkit_sync.py install --mode tracked`
-│   ├── skills/                 # Flat cold-audit, hostile-check, rollover
 │   └── workflows/ci.yml        # Calls reusable ds-guardrails.yml + `uv run poe check`
 ├── schemas/
 │   ├── GRAIN_AND_JOINS.md

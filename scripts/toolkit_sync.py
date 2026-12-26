@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
-"""Cross-platform stdlib Python CLI for installing, verifying, and removing the
-DS AI Toolkit inside a target Git repository (PyCharm, VS Code, Copilot CLI).
+"""Cross-platform stdlib Python CLI for installing, verifying, and safely removing
+`ds_ai_toolkit` inside a target Git repository across PyCharm, VS Code, GitHub Copilot,
+OpenAI Codex, and Anthropic Claude Code — with zero instruction or skill double-loading.
 
-Supports two modes:
-  --mode overlay  (default) Installs `.github/` instructions + flat Agent Skills +
-                  `.ds-toolkit/` and hides ONLY kit-owned paths in `.git/info/exclude`
-                  (UTF-8 no-BOM), keeping company `.gitignore` and PR diffs untouched.
-  --mode tracked  Installs `.github/copilot-instructions.md` and flat `.github/skills/`
-                  directly into the repo for teams committing standardized AI config.
+Canonical cross-tool layout:
+  - Always-on instructions: root `AGENTS.md` (<60 lines; native in Copilot, Codex, and
+    Claude Code v2.1.277+). Optional `--claude-bridge` writes a strictly 1-line `CLAUDE.md`
+    containing `@AGENTS.md` for older Claude Code builds (<2.1.277).
+  - Flat Agent Skills: installed into ONE directory only (never duplicated across dirs):
+      --client auto | copilot | codex  -> .agents/skills/<name>/SKILL.md  (default)
+      --client claude                  -> .claude/skills/<name>/SKILL.md
+      --client copilot-legacy          -> .github/skills/<name>/SKILL.md
+
+Modes:
+  --mode overlay  (default) Hides ONLY kit-owned paths in `.git/info/exclude` (UTF-8 no-BOM).
+  --mode tracked  Installs `AGENTS.md` and skills directly for teams committing shared config.
 
 Safety guarantees:
-  - Refuses BOTH git-tracked (in overlay mode) AND unmanaged untracked collisions (`exit 2`)
-    unless `--force` is explicitly supplied.
-  - Records SHA-256 hashes of every kit-installed file in `.ds-toolkit/.managed-manifest.json`.
-  - `uninstall` deletes ONLY manifest-owned files whose SHA-256 still matches (preserving
-    pre-existing files and any local teammate edits unless `--force` is supplied).
+  - Refuses BOTH git-tracked (in overlay mode) AND unmanaged untracked collisions (`exit 2`).
+  - Refuses double-loading conflicts (coexisting `.github/copilot-instructions.md` or duplicate
+    skill names across `.agents/skills`, `.claude/skills`, `.github/skills`).
+  - Records SHA-256 hashes of every installed file in `.ds-toolkit/.managed-manifest.json`;
+    `uninstall` deletes ONLY manifest-owned files whose SHA-256 still matches unless `--force`.
 
 Standard library only (Python 3.9+).
 """
@@ -28,6 +35,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -37,43 +45,30 @@ BEGIN_MARKER = "# BEGIN ds-ai-toolkit"
 END_MARKER = "# END ds-ai-toolkit"
 MANIFEST_REL = ".ds-toolkit/.managed-manifest.json"
 NEG_KNOWLEDGE_REL = ".ds-toolkit/NEGATIVE_KNOWLEDGE.md"
-INSTRUCTIONS_REL = ".github/copilot-instructions.md"
+INSTRUCTIONS_REL = "AGENTS.md"
+CLAUDE_BRIDGE_REL = "CLAUDE.md"
+CLAUDE_BRIDGE_CONTENT = "@AGENTS.md\n"
+LEGACY_COPILOT_INSTRUCTIONS_REL = ".github/copilot-instructions.md"
+
+ALL_SKILL_DIRS: Tuple[str, ...] = (
+    ".agents/skills",
+    ".claude/skills",
+    ".github/skills",
+)
+
+CLIENT_TO_SKILL_DIR: Dict[str, str] = {
+    "auto": ".agents/skills",
+    "copilot": ".agents/skills",
+    "codex": ".agents/skills",
+    "claude": ".claude/skills",
+    "copilot-legacy": ".github/skills",
+}
 
 DAILY_SKILLS: Tuple[str, ...] = (
     "cold-audit",
     "hostile-check",
     "rollover",
 )
-
-OVERLAY_MANAGED_FILES: Tuple[Tuple[str, str, bool], ...] = (
-    # (src_rel_in_toolkit, dst_rel_in_target_repo, preserve_if_exists)
-    (".github/copilot-instructions.md", ".github/copilot-instructions.md", True),
-    (".github/skills/cold-audit/SKILL.md", ".github/skills/cold-audit/SKILL.md", False),
-    (".github/skills/hostile-check/SKILL.md", ".github/skills/hostile-check/SKILL.md", False),
-    (".github/skills/rollover/SKILL.md", ".github/skills/rollover/SKILL.md", False),
-    ("scripts/ds_context_pack.py", ".ds-toolkit/ds_context_pack.py", False),
-    ("templates/NEGATIVE_KNOWLEDGE.md", ".ds-toolkit/NEGATIVE_KNOWLEDGE.md", True),
-)
-
-TRACKED_MANAGED_FILES: Tuple[Tuple[str, str, bool], ...] = (
-    (".github/copilot-instructions.md", ".github/copilot-instructions.md", True),
-    (".github/skills/cold-audit/SKILL.md", ".github/skills/cold-audit/SKILL.md", False),
-    (".github/skills/hostile-check/SKILL.md", ".github/skills/hostile-check/SKILL.md", False),
-    (".github/skills/rollover/SKILL.md", ".github/skills/rollover/SKILL.md", False),
-    ("scripts/ds_context_pack.py", ".ds-toolkit/ds_context_pack.py", False),
-)
-
-# Exclude ONLY kit-owned paths in overlay mode — never blanket-exclude `.github/skills/`
-# so pre-existing company or user skills remain completely untouched.
-OVERLAY_EXCLUDE_ENTRIES: Tuple[str, ...] = (
-    ".github/copilot-instructions.md",
-    ".github/skills/cold-audit/",
-    ".github/skills/hostile-check/",
-    ".github/skills/rollover/",
-    ".ds-toolkit/",
-)
-
-TRACKED_EXCLUDE_ENTRIES: Tuple[str, ...] = (".ds-toolkit/",)
 
 
 def sha256_file(path: Path) -> str:
@@ -115,6 +110,33 @@ def resolve_git_repo_and_exclude(target_repo: str) -> Tuple[Path, Path]:
 def is_git_tracked(repo: Path, posix_rel: str) -> bool:
     rc, out, _ = run_git(repo, ["ls-files", "--", posix_rel])
     return rc == 0 and bool(out.strip())
+
+
+def get_managed_files(
+    mode: str, skills_dir: str
+) -> List[Tuple[str, str, bool]]:
+    """Return list of (src_rel_in_toolkit, dst_rel_in_target_repo, preserve_if_exists)."""
+    files: List[Tuple[str, str, bool]] = [
+        (INSTRUCTIONS_REL, INSTRUCTIONS_REL, True),
+    ]
+    for skill in DAILY_SKILLS:
+        files.append((f".agents/skills/{skill}/SKILL.md", f"{skills_dir}/{skill}/SKILL.md", False))
+    files.append(("scripts/ds_context_pack.py", ".ds-toolkit/ds_context_pack.py", False))
+    if mode == "overlay":
+        files.append(("templates/NEGATIVE_KNOWLEDGE.md", NEG_KNOWLEDGE_REL, True))
+    return files
+
+
+def get_exclude_entries(mode: str, skills_dir: str, claude_bridge: bool) -> List[str]:
+    if mode == "tracked":
+        return [".ds-toolkit/"]
+    entries = [INSTRUCTIONS_REL]
+    if claude_bridge:
+        entries.append(CLAUDE_BRIDGE_REL)
+    for skill in DAILY_SKILLS:
+        entries.append(f"{skills_dir}/{skill}/")
+    entries.append(".ds-toolkit/")
+    return entries
 
 
 def get_jetbrains_global_instructions_paths() -> List[Path]:
@@ -179,7 +201,13 @@ def write_exclude_block(exclude_file: Path, entries: Sequence[str]) -> None:
 
 def load_manifest(repo: Path) -> Dict[str, Any]:
     mpath = repo / MANIFEST_REL
-    empty: Dict[str, Any] = {"mode": "overlay", "owned": {}, "preexisting": {}}
+    empty: Dict[str, Any] = {
+        "mode": "overlay",
+        "skills_dir": ".agents/skills",
+        "claude_bridge": False,
+        "owned": {},
+        "preexisting": {},
+    }
     if not mpath.is_file():
         return empty
     try:
@@ -187,6 +215,8 @@ def load_manifest(repo: Path) -> Dict[str, Any]:
         if isinstance(data, dict):
             return {
                 "mode": str(data.get("mode") or "overlay"),
+                "skills_dir": str(data.get("skills_dir") or ".agents/skills"),
+                "claude_bridge": bool(data.get("claude_bridge", False)),
                 "owned": {
                     str(k): str(v)
                     for k, v in (data.get("owned") or {}).items()
@@ -209,20 +239,59 @@ def save_manifest(repo: Path, manifest: Dict[str, Any]) -> None:
         fh.write("\n")
 
 
+def find_duplicate_skills_across_dirs(repo: Path) -> Dict[str, List[str]]:
+    """Return {skill_name: [rel_path, ...]} for any skill appearing in >1 skill directory."""
+    locations: Dict[str, List[str]] = defaultdict(list)
+    for sdir in ALL_SKILL_DIRS:
+        root = repo / sdir
+        if not root.is_dir():
+            continue
+        for skill_md in root.rglob("SKILL.md"):
+            rel = skill_md.relative_to(root)
+            skill_name = rel.parts[0] if len(rel.parts) >= 2 else skill_md.parent.name
+            locations[skill_name].append(f"{sdir}/{rel.as_posix()}")
+    return {k: sorted(v) for k, v in locations.items() if len(v) > 1}
+
+
 def find_collisions(
     repo: Path,
     managed_files: Sequence[Tuple[str, str, bool]],
     manifest: Dict[str, Any],
     mode: str,
+    skills_dir: str,
+    claude_bridge: bool,
     force: bool,
-) -> Tuple[List[str], List[str]]:
-    """Return (tracked_collisions, unmanaged_untracked_collisions)."""
+) -> Tuple[List[str], List[str], List[str]]:
+    """Return (tracked_collisions, unmanaged_untracked_collisions, double_load_conflicts)."""
     owned: Dict[str, str] = manifest.get("owned", {})
     preexisting: Dict[str, bool] = manifest.get("preexisting", {})
     tracked_hits: List[str] = []
     untracked_hits: List[str] = []
+    conflict_hits: List[str] = []
 
-    for _, dst_rel, preserve_if_exists in managed_files:
+    # Check instruction double-loading conflicts
+    if not force and (repo / LEGACY_COPILOT_INSTRUCTIONS_REL).is_file():
+        conflict_hits.append(
+            f"{LEGACY_COPILOT_INSTRUCTIONS_REL} already exists (would double-load alongside AGENTS.md in Copilot)"
+        )
+
+    # Check skill duplication across other skill directories
+    if not force:
+        for other_dir in ALL_SKILL_DIRS:
+            if other_dir == skills_dir:
+                continue
+            for skill in DAILY_SKILLS:
+                other_skill = repo / other_dir / skill / "SKILL.md"
+                if other_skill.is_file():
+                    conflict_hits.append(
+                        f"{other_dir}/{skill}/SKILL.md already exists (installing into {skills_dir}/ would duplicate skills)"
+                    )
+
+    check_paths: List[Tuple[str, bool]] = [(dst_rel, pres) for _, dst_rel, pres in managed_files]
+    if claude_bridge:
+        check_paths.append((CLAUDE_BRIDGE_REL, False))
+
+    for dst_rel, preserve_if_exists in check_paths:
         dst_path = repo / dst_rel
         tracked = is_git_tracked(repo, dst_rel)
         if mode == "overlay" and tracked:
@@ -231,10 +300,8 @@ def find_collisions(
         if not dst_path.exists():
             continue
         if preserve_if_exists and not force:
-            # Preserved files (instructions, NEGATIVE_KNOWLEDGE) are never overwritten without --force.
             continue
         if dst_rel in owned:
-            # Previously installed by this kit: allow clean update only if unmodified or --force.
             if not force and sha256_file(dst_path) != owned[dst_rel]:
                 untracked_hits.append(f"{dst_rel} (locally modified)")
             continue
@@ -248,19 +315,21 @@ def find_collisions(
         if is_git_tracked(repo, ".ds-toolkit"):
             tracked_hits.append(".ds-toolkit/")
         for skill in DAILY_SKILLS:
-            sdir = f".github/skills/{skill}"
+            sdir = f"{skills_dir}/{skill}"
             if is_git_tracked(repo, sdir) and f"{sdir}/SKILL.md" not in tracked_hits:
                 tracked_hits.append(f"{sdir}/")
 
-    return tracked_hits, untracked_hits
+    return tracked_hits, untracked_hits, conflict_hits
 
 
-def run_verify(repo: Path, mode: Optional[str] = None) -> int:
+def run_verify(repo: Path, mode: Optional[str] = None, skills_dir: Optional[str] = None) -> int:
     manifest = load_manifest(repo)
     eff_mode = mode or manifest.get("mode", "overlay")
+    eff_skills_dir = skills_dir or manifest.get("skills_dir", ".agents/skills")
+    eff_bridge = bool(manifest.get("claude_bridge", False))
     errors = 0
 
-    exclude_entries = OVERLAY_EXCLUDE_ENTRIES if eff_mode == "overlay" else TRACKED_EXCLUDE_ENTRIES
+    exclude_entries = get_exclude_entries(eff_mode, eff_skills_dir, eff_bridge)
     for entry in exclude_entries:
         probe = entry.rstrip("/")
         rc, _, _ = run_git(repo, ["check-ignore", "-q", "--", probe])
@@ -270,7 +339,7 @@ def run_verify(repo: Path, mode: Optional[str] = None) -> int:
 
     inst_path = repo / INSTRUCTIONS_REL
     if not inst_path.is_file():
-        print(f"WARNING: missing {INSTRUCTIONS_REL}", file=sys.stderr)
+        print(f"WARNING: missing canonical {INSTRUCTIONS_REL}", file=sys.stderr)
         errors += 1
     else:
         inst_lines = len(inst_path.read_text(encoding="utf-8-sig", errors="replace").splitlines())
@@ -283,46 +352,66 @@ def run_verify(repo: Path, mode: Optional[str] = None) -> int:
         else:
             print(f"Line-cap check PASS: {INSTRUCTIONS_REL} = {inst_lines} / 60 lines.")
 
-    skills_root = repo / ".github" / "skills"
+    # Fail on double-loading instruction conflicts
+    if (repo / LEGACY_COPILOT_INSTRUCTIONS_REL).is_file():
+        print(
+            f"WARNING: Double-loading conflict — {LEGACY_COPILOT_INSTRUCTIONS_REL} coexists alongside "
+            f"{INSTRUCTIONS_REL} (GitHub Copilot loads both additively).",
+            file=sys.stderr,
+        )
+        errors += 1
+
+    claude_md = repo / CLAUDE_BRIDGE_REL
+    if claude_md.is_file():
+        claude_text = claude_md.read_text(encoding="utf-8-sig", errors="replace").strip()
+        if claude_text != "@AGENTS.md":
+            print(
+                f"WARNING: {CLAUDE_BRIDGE_REL} coexists alongside {INSTRUCTIONS_REL} with non-bridge content. "
+                "Keep CLAUDE.md absent (Claude Code v2.1.277+ falls back to AGENTS.md) or strictly 1 line: '@AGENTS.md'.",
+                file=sys.stderr,
+            )
+            errors += 1
+        else:
+            print("CLAUDE.md bridge PASS (strictly 1 line: '@AGENTS.md').")
+
+    # Verify flat 1-level skills & zero duplicates across .agents / .claude / .github
+    skills_root = repo / eff_skills_dir
     for skill in DAILY_SKILLS:
         skill_file = skills_root / skill / "SKILL.md"
         if not skill_file.is_file():
-            print(f"WARNING: missing .github/skills/{skill}/SKILL.md", file=sys.stderr)
+            print(f"WARNING: missing {eff_skills_dir}/{skill}/SKILL.md", file=sys.stderr)
             errors += 1
-    if skills_root.is_dir():
-        for skill_md in skills_root.rglob("SKILL.md"):
-            rel = skill_md.relative_to(skills_root)
-            if len(rel.parts) != 2:
-                print(
-                    f"WARNING: Nested skill path silently ignored by Copilot CLI: .github/skills/{rel}",
-                    file=sys.stderr,
-                )
-                errors += 1
+    for sdir in ALL_SKILL_DIRS:
+        root = repo / sdir
+        if root.is_dir():
+            for skill_md in root.rglob("SKILL.md"):
+                rel = skill_md.relative_to(root)
+                if len(rel.parts) != 2:
+                    print(
+                        f"WARNING: Nested skill path (ignored by CLI loaders): {sdir}/{rel.as_posix()}",
+                        file=sys.stderr,
+                    )
+                    errors += 1
 
-    # Warn about duplicate always-on workspace instruction files
-    extra_instructions: List[str] = []
-    for candidate in ("AGENTS.md", "CLAUDE.md"):
-        if (repo / candidate).is_file():
-            extra_instructions.append(candidate)
-    if extra_instructions:
-        print(
-            "WARNING: Additional always-on instruction file(s) detected: "
-            + ", ".join(extra_instructions)
-            + ". Duplicate instruction files cause additive double-loading of system tokens.",
-            file=sys.stderr,
-        )
+    dup_skills = find_duplicate_skills_across_dirs(repo)
+    if dup_skills:
+        for sname, paths in sorted(dup_skills.items()):
+            print(
+                f"WARNING: Duplicate skill '{sname}' found across multiple dirs ({', '.join(paths)}) — "
+                "causes duplicate skill registration in Copilot.",
+                file=sys.stderr,
+            )
+            errors += 1
 
     # Warn about unsupported .copilotignore or JetBrains .aiignore misconceptions
     if (repo / ".copilotignore").is_file():
         print(
-            "WARNING: .copilotignore detected — GitHub Copilot does NOT natively parse .copilotignore. "
-            "Use GitHub Copilot Content Exclusions and keep raw data outside the Git tree.",
+            "WARNING: .copilotignore detected — GitHub Copilot does NOT natively parse .copilotignore.",
             file=sys.stderr,
         )
     if (repo / ".aiignore").is_file():
         print(
-            "WARNING: .aiignore detected — GitHub Copilot ignores JetBrains .aiignore files. "
-            "Do not rely on .aiignore for Copilot DLP.",
+            "WARNING: .aiignore detected — GitHub Copilot ignores JetBrains .aiignore files.",
             file=sys.stderr,
         )
 
@@ -336,24 +425,17 @@ def run_verify(repo: Path, mode: Optional[str] = None) -> int:
         print(
             "WARNING: JetBrains global Copilot instructions detected: "
             + ", ".join(jb_hits)
-            + ". Verify Settings -> Tools -> GitHub Copilot so global rules do not stack onto workspace instructions.",
+            + ". Confirm Settings -> Tools -> GitHub Copilot does not double-load global rules.",
             file=sys.stderr,
         )
 
     if eff_mode == "overlay":
-        rc, dirty, _ = run_git(
-            repo,
-            [
-                "status",
-                "--short",
-                "--",
-                ".github/copilot-instructions.md",
-                ".github/skills/cold-audit/",
-                ".github/skills/hostile-check/",
-                ".github/skills/rollover/",
-                ".ds-toolkit/",
-            ],
-        )
+        status_paths = [INSTRUCTIONS_REL, ".ds-toolkit/"]
+        if eff_bridge:
+            status_paths.append(CLAUDE_BRIDGE_REL)
+        for skill in DAILY_SKILLS:
+            status_paths.append(f"{eff_skills_dir}/{skill}/")
+        rc, dirty, _ = run_git(repo, ["status", "--short", "--", *status_paths])
         if rc != 0 or dirty.strip():
             print(f"WARNING: Git status shows overlay paths:\n{dirty.strip()}", file=sys.stderr)
             errors += 1
@@ -363,12 +445,8 @@ def run_verify(repo: Path, mode: Optional[str] = None) -> int:
         return 1
 
     print(
-        f"Verification PASS (mode={eff_mode}, {len(DAILY_SKILLS)} flat Agent Skills, "
-        "UTF-8 no-BOM .git/info/exclude)."
-    )
-    print(
-        "Reminder: .git/info/exclude hides files from Git only — keep raw data/credentials "
-        "outside the Git tree and enable GitHub Copilot Content Exclusions."
+        f"Verification PASS (mode={eff_mode}, instructions={INSTRUCTIONS_REL}, "
+        f"skills={eff_skills_dir} [{len(DAILY_SKILLS)} flat skills], zero double-load conflicts)."
     )
     return 0
 
@@ -376,16 +454,35 @@ def run_verify(repo: Path, mode: Optional[str] = None) -> int:
 def cmd_install(args: argparse.Namespace) -> int:
     repo, exclude_file = resolve_git_repo_and_exclude(args.target_repo)
     mode = args.mode
-    managed_files = OVERLAY_MANAGED_FILES if mode == "overlay" else TRACKED_MANAGED_FILES
-    exclude_entries = OVERLAY_EXCLUDE_ENTRIES if mode == "overlay" else TRACKED_EXCLUDE_ENTRIES
+    skills_dir = args.skills_dir.strip().rstrip("/") if args.skills_dir else CLIENT_TO_SKILL_DIR[args.client]
+    if skills_dir not in ALL_SKILL_DIRS:
+        print(
+            f"error: unsupported --skills-dir '{skills_dir}'. Choose one of: {', '.join(ALL_SKILL_DIRS)}",
+            file=sys.stderr,
+        )
+        return 2
+    claude_bridge = bool(args.claude_bridge)
+
+    managed_files = get_managed_files(mode, skills_dir)
+    exclude_entries = get_exclude_entries(mode, skills_dir, claude_bridge)
 
     manifest = load_manifest(repo)
-    tracked_hits, untracked_hits = find_collisions(repo, managed_files, manifest, mode, args.force)
+    tracked_hits, untracked_hits, conflict_hits = find_collisions(
+        repo, managed_files, manifest, mode, skills_dir, claude_bridge, args.force
+    )
     if tracked_hits:
         print(
             f"REFUSED: The following path(s) are ALREADY git-tracked in {repo}: "
             f"{', '.join(tracked_hits)}. Will not overwrite or exclude company-tracked files "
-            "(use --mode tracked if standardizing committed .github/ config).",
+            "(use --mode tracked if standardizing committed config).",
+            file=sys.stderr,
+        )
+        return 2
+    if conflict_hits:
+        print(
+            "REFUSED (double-loading / duplicate-skill conflict): "
+            + "; ".join(conflict_hits)
+            + ". Resolve existing config or pass --force.",
             file=sys.stderr,
         )
         return 2
@@ -402,6 +499,8 @@ def cmd_install(args: argparse.Namespace) -> int:
     owned: Dict[str, str] = manifest["owned"]
     preexisting: Dict[str, bool] = manifest["preexisting"]
     manifest["mode"] = mode
+    manifest["skills_dir"] = skills_dir
+    manifest["claude_bridge"] = claude_bridge
 
     copied = 0
     preserved = 0
@@ -426,21 +525,30 @@ def cmd_install(args: argparse.Namespace) -> int:
         preexisting.pop(dst_rel, None)
         copied += 1
 
+    if claude_bridge:
+        bridge_path = repo / CLAUDE_BRIDGE_REL
+        with bridge_path.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(CLAUDE_BRIDGE_CONTENT)
+        owned[CLAUDE_BRIDGE_REL] = sha256_file(bridge_path)
+        preexisting.pop(CLAUDE_BRIDGE_REL, None)
+        copied += 1
+
     save_manifest(repo, manifest)
     (repo / ".ds-toolkit" / "out").mkdir(parents=True, exist_ok=True)
 
+    bridge_note = ", claude_bridge=ON" if claude_bridge else ""
     print(
-        f"Installed ds_ai_toolkit into {repo} (mode={mode}, copied={copied}, "
-        f"preserved={preserved}, skills={len(DAILY_SKILLS)})."
+        f"Installed ds_ai_toolkit into {repo} (mode={mode}, skills_dir={skills_dir}{bridge_note}, "
+        f"copied={copied}, preserved={preserved})."
     )
     if args.verify:
-        return run_verify(repo, mode=mode)
+        return run_verify(repo, mode=mode, skills_dir=skills_dir)
     return 0
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
     repo, _ = resolve_git_repo_and_exclude(args.target_repo)
-    return run_verify(repo, mode=args.mode or None)
+    return run_verify(repo, mode=args.mode or None, skills_dir=args.skills_dir or None)
 
 
 def cmd_uninstall(args: argparse.Namespace) -> int:
@@ -456,6 +564,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 
     manifest = load_manifest(repo)
     mode = manifest.get("mode", "overlay")
+    skills_dir = manifest.get("skills_dir", ".agents/skills")
     owned: Dict[str, str] = manifest.get("owned", {})
 
     removed: List[str] = []
@@ -499,27 +608,29 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
             if tk_dir.is_dir() and not any(tk_dir.iterdir()):
                 tk_dir.rmdir()
 
-    # Keep exclude entries strictly for any still-untracked preserved paths so git status stays clean
     retained_entries: List[str] = []
     if tk_dir.is_dir() and not is_git_tracked(repo, ".ds-toolkit"):
         retained_entries.append(".ds-toolkit/")
     if mode == "overlay":
-        if (repo / INSTRUCTIONS_REL).is_file() and not is_git_tracked(repo, INSTRUCTIONS_REL):
-            retained_entries.append(INSTRUCTIONS_REL)
+        for rel in (INSTRUCTIONS_REL, CLAUDE_BRIDGE_REL):
+            if (repo / rel).is_file() and not is_git_tracked(repo, rel):
+                retained_entries.append(rel)
         for skill in DAILY_SKILLS:
-            sfile = f".github/skills/{skill}/SKILL.md"
+            sfile = f"{skills_dir}/{skill}/SKILL.md"
             if (repo / sfile).is_file() and not is_git_tracked(repo, sfile):
-                retained_entries.append(f".github/skills/{skill}/")
+                retained_entries.append(f"{skills_dir}/{skill}/")
     write_exclude_block(exclude_file, retained_entries)
 
     # Clean empty kit skill folders ONLY
-    skills_root = repo / ".github" / "skills"
+    skills_root = repo / skills_dir
     for skill in DAILY_SKILLS:
         sdir = skills_root / skill
         if sdir.is_dir() and not any(sdir.iterdir()):
             sdir.rmdir()
     if skills_root.is_dir() and not any(skills_root.iterdir()):
         skills_root.rmdir()
+        if skills_root.parent.is_dir() and skills_root.parent != repo and not any(skills_root.parent.iterdir()):
+            skills_root.parent.rmdir()
 
     print(
         f"Uninstalled ds_ai_toolkit from {repo} (removed={len(removed)}, preserved={len(preserved)})."
@@ -531,7 +642,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Stdlib Python CLI to install, verify, and safely uninstall ds_ai_toolkit."
+        description="Stdlib Python CLI to install, verify, and safely uninstall ds_ai_toolkit (Copilot, Codex, Claude Code)."
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
@@ -541,18 +652,35 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--mode",
         choices=("overlay", "tracked"),
         default="overlay",
-        help="overlay (.git/info/exclude, default) or tracked (standardize committed .github/ config)",
+        help="overlay (.git/info/exclude, default) or tracked (standardize committed config)",
+    )
+    p_inst.add_argument(
+        "--client",
+        choices=tuple(CLIENT_TO_SKILL_DIR.keys()),
+        default="auto",
+        help="Target skill directory preset: auto/copilot/codex (.agents/skills), claude (.claude/skills), copilot-legacy (.github/skills)",
+    )
+    p_inst.add_argument(
+        "--skills-dir",
+        default="",
+        help="Explicit skill directory override (.agents/skills, .claude/skills, or .github/skills)",
+    )
+    p_inst.add_argument(
+        "--claude-bridge",
+        action="store_true",
+        help="Also write a strictly 1-line CLAUDE.md (`@AGENTS.md`) for Claude Code builds < 2.1.277",
     )
     p_inst.add_argument("--verify", action="store_true", help="Run verification checks after install")
     p_inst.add_argument(
         "--force",
         action="store_true",
-        help="Overwrite existing unmanaged or locally modified files",
+        help="Overwrite existing unmanaged, conflicting, or locally modified files",
     )
 
-    p_ver = sub.add_parser("verify", help="Verify installed toolkit in a target Git repo")
+    p_ver = sub.add_parser("verify", help="Verify installed toolkit & zero double-load conflicts")
     p_ver.add_argument("--target-repo", required=True, help="Path to target work Git repository")
     p_ver.add_argument("--mode", choices=("overlay", "tracked"), default="", help="Override detected mode")
+    p_ver.add_argument("--skills-dir", default="", help="Override detected skills directory")
 
     p_un = sub.add_parser("uninstall", help="Safely uninstall manifest-owned, unmodified toolkit files")
     p_un.add_argument("--target-repo", required=True, help="Path to target work Git repository")

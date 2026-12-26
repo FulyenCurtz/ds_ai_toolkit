@@ -1,6 +1,6 @@
 # Daily Workflow Playbook (3 Habits, Multi-IDE)
 
-> **Audience:** Data Scientists working on core ML models (churn, demand forecasting, recommendations), slice troubleshooting, and market adaptations across **PyCharm, VS Code, or GitHub Copilot CLI**.
+> **Audience:** Data Scientists working on core ML models (churn, demand forecasting, recommendations), slice troubleshooting, and market adaptations across **PyCharm or VS Code** using **GitHub Copilot, OpenAI Codex, or Claude Code**.
 
 ---
 
@@ -9,20 +9,20 @@
 | Stakes | Typical Work | Workflow | Skills to Use |
 | :--- | :--- | :--- | :--- |
 | **Low** | Ad-hoc Redshift pull, plot tweak, small utility cleanup | 1 short thread, sanity-check row counts/tests, ship. | *(None — skip all audits)* |
-| **Medium** | Feature transform, Redshift SQL change, model refactor, slice fix | Ground on `schemas/` + `NEGATIVE_KNOWLEDGE.md` → implement + run fast local invariants (`pytest -q`) → pack diff → fresh Ask-mode audit. | **`/cold-audit`** |
+| **Medium** | Feature transform, Redshift SQL change, model refactor, slice fix | Ground on `schemas/` + `NEGATIVE_KNOWLEDGE.md` → implement + run fast local invariants (`pytest -q`) → pack diff → fresh read-only audit. | **`/cold-audit`** |
 | **High** | Prod model promotion, new market adaptation (e.g., Canada), exec/Finance ROI or segment diagnosis | Same as Medium **plus** adversarial falsification of the headline claim (and **execute** the proposed checks yourself). | **`/cold-audit`** + **`/hostile-check`** |
 
 ---
 
 ## 2. Quick-Reference Matrix for the 3 Agent Skills
 
-| Skill | When to Run | Chat & Mode | What to Provide |
+| Skill | When to Run | Session & Mode | What to Provide |
 | :--- | :--- | :--- | :--- |
-| **`/cold-audit`** | Before opening/merging a Medium or High PR | **Brand-new chat**, manual **Ask** mode *(PyCharm: toggle active-file auto-context **OFF**)* | `.ds-toolkit/out/audit_packet.md` (or 1-paste via `ds_context_pack.py --with-skill cold-audit --copy`) |
-| **`/hostile-check`** | Before presenting an EDA insight, segment root-cause, or ROI readout | **Brand-new chat**, manual **Ask** mode *(PyCharm: active-file auto-context **OFF**)* | Headline claim + slice/cohort definitions + aggregate numbers (**zero raw PII**) |
-| **`/rollover`** | Only when a genuinely long thread starts losing focus | **Same chat, same mode** *(keeps KV prompt cache warm)* | Optional: current `HEAD` SHA + next concrete subtask |
+| **`/cold-audit`** | Before opening/merging a Medium or High PR | **Brand-new read-only / no-tools session** *(see [client-notes.md](client-notes.md))* | `.ds-toolkit/out/audit_packet.md` (or 1-paste via `ds_context_pack.py --with-skill cold-audit --copy`) |
+| **`/hostile-check`** | Before presenting an EDA insight, segment root-cause, or ROI readout | **Brand-new read-only / no-tools session** *(see [client-notes.md](client-notes.md))* | Headline claim + slice/cohort definitions + aggregate numbers (**zero raw PII**) |
+| **`/rollover`** | Only when a genuinely long thread starts losing focus | **Same session, same mode** *(keeps KV prompt cache warm)* | Optional: current `HEAD` SHA + next concrete subtask |
 
-> **Why no separate `/option-0` skill?** Asking *"what's the simplest compliant fix, including doing nothing or deleting code?"* is already built into `.github/copilot-instructions.md` §1 so you don't need an extra slash command.
+> **Why no separate `/option-0` skill?** Asking *"what's the simplest compliant fix, including doing nothing or deleting code?"* is already built into root `AGENTS.md` §1 so you don't need an extra slash command.
 
 ---
 
@@ -41,14 +41,12 @@
      --eval-note "pytest: 18 passed; target slice WAPE 0.41->0.29, global WAPE 0.14->0.14" \
      --with-skill cold-audit --copy
    ```
-   Open a **brand-new Ask-mode chat** (PyCharm: toggle active-file auto-context **OFF**), paste (`Ctrl+V`), and inspect any `P0`/`P1` concrete failure cases.
+   Open a **brand-new read-only session** (see [client-notes.md](client-notes.md)), paste (`Ctrl+V`), and inspect any `P0`/`P1` concrete failure cases.
 6. **Graduate newly discovered traps:** If you uncovered a permanent warehouse or market quirk (e.g., Japan timezone offset, stockout censoring flag, Canada currency conversion), add 1 bullet to `NEGATIVE_KNOWLEDGE.md`—and promote verified permanent traps into shared team docs or tests.
 
 ---
 
-## 4. IDE Quick Tips (PyCharm, VS Code, Copilot CLI)
+## 4. Per-IDE & Per-Agent Setup
 
-- **PyCharm:** After running `toolkit_sync.py install`, reopen Copilot Chat so `.github/skills/` reloads. Toggle **active-file auto-context OFF** before `/cold-audit` or `/hostile-check`. **Mark Excluded** on `.venv/` so IDE indexing stays fast. Do **not** rely on `.aiignore`—GitHub Copilot ignores it.
-- **VS Code:** `.github/copilot-instructions.md` and `.github/skills/<name>/SKILL.md` are picked up natively; `# %%` cells in `analysis/*.py` run interactively in the VS Code Interactive Window.
-- **Copilot CLI:** Native `/usage`, `/context`, and `/limits` commands show session status without external scripts. Verify tool permissions explicitly—a markdown prompt requesting "no tools" is advisory, not a hard sandbox.
-- **Single-model default:** Stick to one approved default coding model inside a thread (mid-thread model switching busts KV prompt caches). Only switch to a stronger reasoning model across fresh chat boundaries (e.g., `/cold-audit` or `/hostile-check`).
+See **[docs/client-notes.md](client-notes.md)** for exact PyCharm, VS Code, GitHub Copilot, OpenAI Codex, and Claude Code tips (including zero double-loading rules and native cost/usage commands).
+- **Single-model default:** Stick to one approved default coding model inside a session (mid-thread model switching busts KV prompt caches). Only switch to a stronger reasoning model across fresh session boundaries (e.g., `/cold-audit` or `/hostile-check`).

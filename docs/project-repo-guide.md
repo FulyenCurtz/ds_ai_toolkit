@@ -25,12 +25,12 @@ Adopt incrementally—do **not** force retroactive rewrites on stable legacy rep
 ├── .gitignore                                # .venv/, __pycache__/, *.ipynb, *.csv, *.parquet, .env*
 ├── README.md                                 # Quickstart + fast check command
 │
+├── AGENTS.md                                 # Canonical single always-on file (<60 lines; Copilot, Codex, Claude Code)
+├── .agents/skills/                           # Flat 1-level skills (or .claude/skills/ via --client claude — NEVER both)
+│   ├── cold-audit/SKILL.md
+│   ├── hostile-check/SKILL.md
+│   └── rollover/SKILL.md
 ├── .github/
-│   ├── copilot-instructions.md               # Single always-on file (<60 lines; NO duplicate AGENTS.md)
-│   ├── skills/                               # Flat 1-level synced from ds_ai_toolkit
-│   │   ├── cold-audit/SKILL.md
-│   │   ├── hostile-check/SKILL.md
-│   │   └── rollover/SKILL.md
 │   ├── CODEOWNERS                            # (Prod ML repos) Protects tests/invariants/ & contracts
 │   └── workflows/ci.yml                      # Calls reusable ds-guardrails.yml + fast pytest check
 │

@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       max_instruction_lines:
-        description: "Strict line limit for .github/copilot-instructions.md"
+        description: "Strict line limit for AGENTS.md (or legacy .github/copilot-instructions.md)"
         required: false
         type: number
         default: 60
@@ -75,37 +75,73 @@ jobs:
           print(f"DLP & hygiene check PASS ({len(tracked)} tracked files scanned).")
           PY
 
-      - name: Context-Bloat & Flat-Skills Sentinel
+      - name: Context-Bloat, Cross-Agent Conflict & Flat-Skills Sentinel
         env:
           MAX_LINES: ${{ inputs.max_instruction_lines }}
         run: |
           python - <<'PY'
           import os, sys
+          from collections import defaultdict
           from pathlib import Path
 
           max_lines = int(os.environ["MAX_LINES"])
           errors = []
-          inst = Path(".github/copilot-instructions.md")
-          if inst.is_file():
-              lines = len(inst.read_text(encoding="utf-8-sig").splitlines())
-              if lines >= max_lines:
-                  errors.append(f".github/copilot-instructions.md has {lines} lines (must be < {max_lines}).")
-              for dup in ("AGENTS.md", "CLAUDE.md"):
-                  if Path(dup).is_file():
-                      errors.append(f"Duplicate always-on instruction file '{dup}' alongside .github/copilot-instructions.md.")
-          skills_root = Path(".github/skills")
-          if skills_root.is_dir():
-              for skill_md in skills_root.rglob("SKILL.md"):
-                  rel = skill_md.relative_to(skills_root)
+
+          agents_md = Path("AGENTS.md")
+          copilot_md = Path(".github/copilot-instructions.md")
+          claude_md = Path("CLAUDE.md")
+
+          if agents_md.is_file() and copilot_md.is_file():
+              errors.append(
+                  "Double-loading conflict: both AGENTS.md and .github/copilot-instructions.md exist "
+                  "(GitHub Copilot loads both additively). Keep root AGENTS.md only."
+              )
+
+          if agents_md.is_file():
+              n = len(agents_md.read_text(encoding="utf-8-sig").splitlines())
+              if n >= max_lines:
+                  errors.append(f"AGENTS.md has {n} lines (must be < {max_lines}).")
+              if claude_md.is_file():
+                  c_text = claude_md.read_text(encoding="utf-8-sig").strip()
+                  if c_text != "@AGENTS.md":
+                      errors.append(
+                          "CLAUDE.md alongside AGENTS.md must be absent or strictly 1 line '@AGENTS.md' "
+                          "to prevent drift and Copilot additive double-loading."
+                      )
+          elif copilot_md.is_file():
+              n = len(copilot_md.read_text(encoding="utf-8-sig").splitlines())
+              if n >= max_lines:
+                  errors.append(f".github/copilot-instructions.md has {n} lines (must be < {max_lines}).")
+              if claude_md.is_file():
+                  errors.append(
+                      "Double-loading conflict: CLAUDE.md exists alongside .github/copilot-instructions.md."
+                  )
+
+          skill_locations = defaultdict(list)
+          for sdir in (".agents/skills", ".claude/skills", ".github/skills"):
+              root = Path(sdir)
+              if not root.is_dir():
+                  continue
+              for skill_md in root.rglob("SKILL.md"):
+                  rel = skill_md.relative_to(root)
                   if len(rel.parts) != 2:
-                      errors.append(f"Nested skill path (silently ignored by Copilot CLI): .github/skills/{rel}")
+                      errors.append(f"Nested skill path (ignored by CLI loaders): {sdir}/{rel.as_posix()}")
+                  else:
+                      skill_locations[rel.parts[0]].append(f"{sdir}/{rel.as_posix()}")
+
+          for sname, locs in sorted(skill_locations.items()):
+              if len(locs) > 1:
+                  errors.append(
+                      f"Duplicate skill '{sname}' across multiple dirs ({', '.join(sorted(locs))}) "
+                      "— keep one canonical skill directory per repo."
+                  )
 
           if errors:
-              print("CONTEXT / SKILL GUARDRAIL FAILED:", file=sys.stderr)
+              print("CONTEXT / CROSS-AGENT GUARDRAIL FAILED:", file=sys.stderr)
               for e in errors:
                   print(f"  - {e}", file=sys.stderr)
               sys.exit(1)
-          print("Context-bloat & flat-skills sentinel PASS.")
+          print("Context-bloat, cross-agent conflict & flat-skills sentinel PASS.")
           PY
 
       - name: PR Test & Contract Tamper Watch (Advisory / Gate)
@@ -115,7 +151,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python - <<'PY'
-          import os, re, subprocess, sys
+          import os, re, subprocess
 
           base = os.environ["BASE_SHA"]
           head = os.environ["HEAD_SHA"]
