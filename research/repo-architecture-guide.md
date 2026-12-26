@@ -8,8 +8,8 @@
 
 1. **ML Dependency Isolation:** Core models (churn, demand forecasting, customer recommendations) frequently diverge on `torch`, `lightgbm`, `scikit-learn`, and `numpy` versions. A shared monorepo lockfile (`uv workspaces` or monolithic `requirements.txt`) creates upgrade deadlocks; independent project repos pinning immutable `ds_utils` Git tags/SHAs avoid them.
 2. **Scoped Agent Context:** Keeping one project per repo limits IDE indexing and agent search to one domain, reducing discovery loops and token burn.
-3. **DLP Blast Radius:** An agent debugging Model A cannot accidentally grep table schemas or domain notes from Model B.
-4. **Tamper-Resistant Verification Seam:** Installing `ds_utils` read-only in `.venv` prevents project coding agents from editing shared leakage/grain/slice assertion engines.
+3. **DLP Blast Radius:** Separate workspaces narrow routine searches. Access to sibling repositories depends on permissions.
+4. **Shared checks.** Keep reusable assertions in ds_utils. Use fresh CI environments and required reviews to protect evaluation criteria. Local virtual environments may be writable.
 
 ---
 
@@ -44,7 +44,7 @@
 | :--- | :--- |
 | **DS + Utils Monorepo / `uv workspaces`** | Breaks on divergent ML/GPU deps; enlarges agent search surface and DLP blast radius. |
 | **Live Prod Redshift MCP (`run_query`)** | Corporate DLP & indirect prompt-injection risk from free-text customer rows; zero-row `SVV_ALL_COLUMNS` YAMLs + `GRAIN_AND_JOINS.md` cover coding-time context safely. |
-| **Self-Hosted Multi-Vendor LLM Proxies / Per-Turn Auto-Routers** | Ops + security burden (`CVE-2026-42208`); cache-blind per-turn switching increases cost `2.1x–2.4x` via cold prefills. Stick to sanctioned corporate Copilot rails. |
+| **Self-Hosted Multi-Vendor LLM Proxies / Per-Turn Auto-Routers** | Use the approved client and avoid adding proxy maintenance or credential handling. |
 | **Heavyweight Scaffolding (Cookiecutter DS v2, Kedro, Great Expectations in `pytest`)** | Boilerplate folders and heavy config files confuse coding agents, slow inner `<2s` test loops, and get abandoned. |
 | **Git Submodules / Duplicate Skill Directories** | Break PyCharm/IDE indexing, cause teammate checkout errors, and register duplicate slash commands in Copilot; use one flat synced skill folder (`.agents/skills/` or `.claude/skills/`) instead. |
 | **Local DVC (`.dvc/cache`) & Local `./mlruns/`** | Multi-GB disk duplication and workspace indexing noise; use S3 URI manifests + hosted tracking when needed. |

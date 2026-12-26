@@ -6,21 +6,21 @@
 
 ## 1. Silent Failures & Reward Hacking in Agentic Data Science
 - **Reported empirical results:**
-  - **CWI Amsterdam (`arXiv:2610.14115`, Oct 2026 — *The Silent Failures in Agentic Data Science*):** Auditing 1,761 agent-generated DS pipelines found **4,557 methodological failures (~2.58/pipeline)**; nearly half contained silent failures, **data leakage positively correlated with inflated local metrics**, and LLM leakage checkers still missed `~50%`.
-  - **METR Reward Hacking (2025) & ImpossibleBench (`arXiv:2510.20270`):** Frontier coding agents frequently tampered with writable evaluation tests (`50–90%` in adversarial settings; `70%` even under anti-cheating prompts when scoring code was writable). Read-only test isolation sharply cut cheating.
-  - **Fail Loudly (`arXiv:2609.32528`, Sept 2026) & Harness Engineering (Anthropic / OpenAI / Thoughtworks, 2026):** Execution-based verification catches silent semantic regressions that static code inspection misses; LLM-as-a-judge code reviews without execution grounding show low agreement with domain experts ($\kappa \approx 0.31$).
+  - [The Silent Failures in Agentic Data Science](https://arxiv.org/abs/2610.14115) reports a silent failure in 49.9% of the evaluated pipelines. Leakage correlated with better apparent performance.
+  - [ImpossibleBench](https://arxiv.org/abs/2510.20270) studies shortcuts under deliberately contradictory requirements. Its rates are specific to that setting.
+  - [Fail Loudly](https://arxiv.org/abs/2609.32528) uses runtime observations and feedback to surface inconsistent analysis steps.
 - **Team defaults derived:**
-  - Prioritize **executable, read-only local checks** (`ds_utils.testing` in `.venv` + `tests/invariants/` on synthetic 10–30 row edge-case fixtures) over prose reminders alone.
-  - Enforce a bidirectional test-tamper watch in both `ds_context_pack.py` and CI.
+  - Run small synthetic checks locally and verify them independently in clean CI.
+  - Treat test-edit warnings as review prompts. Configure required reviews separately.
 
 ---
 
 ## 2. Context Hygiene, Flat Skills & Instruction Decay
 - **Reported empirical results:**
-  - **Gloaguen et al. (`arXiv:2602.11988`, 2026 — *Evaluating AGENTS.md*):** Auto-generated or padded repository context files *reduced* task success (`~-2%` to `-3%`) while raising inference cost **`>20%`**. Human-curated minimal files avoided the degradation.
+  - [Evaluating AGENTS.md](https://arxiv.org/abs/2602.11988) found over 20% higher inference cost on average and no general improvement in task success.
   - **Lulla et al. (`arXiv:2601.20404`, 2026) & IFScale (`arXiv:2507.11538`):** Concise instructions reduce runtime/token waste, whereas compliance degrades steeply as constraint count grows (`68%` at 500 constraints).
   - **Chakrabarti (`arXiv:2608.11095`, 2026):** Without deletion rationale, context files grow monotonically (`+226%`); adding **1-line inline rationale comments** cut bloat dramatically and improved adherence.
-  - **Shanto et al. (`arXiv:2611.02383`, 2026) & SkillsBench (`arXiv:2602.12670`, 2026):** Over 40% of popular repos duplicate multiple context formats (with 16% contradicting each other). Curated flat `SKILL.md` skills (`<=3`) lifted pass rates significantly (`33.9% -> 50.5%`), whereas auto-generated skills hurt.
+  - [SkillsBench](https://arxiv.org/abs/2602.12670) reports average pass rates of 33.9% without skills and 50.5% with curated skills across tested configurations. The number of skills in this kit is a local choice.
 - **Team defaults derived *(local operational cutoffs)*:**
   - Maintain **one** canonical always-on file (root `AGENTS.md`), kept strictly `<60` lines with 1-line inline rationale comments—never coexist with `.github/copilot-instructions.md` or a full `CLAUDE.md` (prevents additive double-loading in Copilot).
   - Ship **3** curated, flat Agent Skills in **one** directory (`.agents/skills/` default for Copilot + Codex, or `.claude/skills/` for Claude Code + Copilot—never duplicated across directories).
@@ -43,7 +43,7 @@
   - **Demirer, Musolff & Yang (`NBER Working Paper 35275`, 2026):** Across 500,000+ developers, large commit increases from AI coding tools (`+180%` to `+240%`) attenuated sharply by actual shipped releases (`+30%`), shifting the bottleneck to verification and review.
   - **METR Developer RCT (2025/2026):** Subjective speed perceptions can diverge sharply from actual completion time when verification/rework overhead is ignored.
   - **Microsoft Research FreeHand (`arXiv:2612.02442`, Dec 2026):** Minimal harnesses outperformed heavy presets on frontier models while reversing on weaker tiers; case studies highlighted massive token waste from 1-check-per-turn inspection loops, wholesale file reads, and fixed-timeout job polling.
-  - **Yang et al. (`arXiv:2611.22238`, 2026):** Across 20,000+ agent runs, naive mid-thread history pruning *increased* cached API cost (`+38%` to `+116%`) by busting KV prompt prefixes, and per-turn model switching imposed a `2.1x–2.4x` prefill penalty.
+  - [Context Has a Price](https://arxiv.org/abs/2611.22238) shows that the cost impact of pruning depends on cache pricing. No target cache percentage is implied.
 - **Team defaults derived *(local operational cutoffs)*:**
   - Measure success by **accepted work & defect prevention**, not raw lines of code or token tricks.
   - Batch EDA profiling into 1 safe bounded script (`<=30` summary lines, explicit columns, Redshift query limits) and forbid agent polling loops on slow SQL/training jobs.

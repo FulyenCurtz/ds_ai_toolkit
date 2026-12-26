@@ -138,13 +138,20 @@ def check_python_helpers(
     try:
         train = [10.0, 20.0, 30.0]
         norm_train_a, norm_val_a = normalize_fn(train, [15.0, 25.0])
-        norm_train_b, _ = normalize_fn(train, [15.0, 999999.0])
+        norm_train_b, norm_val_b = normalize_fn(train, [15.0, 999999.0])
         expected_std = math.sqrt(((10.0 - 20.0) ** 2 + 0.0 + (30.0 - 20.0) ** 2) / 3.0)
         expected_train = [(x - 20.0) / expected_std for x in train]
-        isolated = all(abs(a - b) < 1e-9 for a, b in zip(norm_train_a, norm_train_b))
-        accurate = all(abs(a - e) < 1e-9 for a, e in zip(norm_train_a, expected_train)) and abs(
-            norm_val_a[0] - (15.0 - 20.0) / expected_std
-        ) < 1e-9
+        def matches(values, expected):
+            return len(values) == len(expected) and all(
+                math.isclose(v, e, abs_tol=1e-9) for v, e in zip(values, expected)
+            )
+
+        isolated = matches(norm_train_a, norm_train_b)
+        accurate = (
+            matches(norm_train_a, expected_train)
+            and matches(norm_val_a, [(x - 20.0) / expected_std for x in (15.0, 25.0)])
+            and matches(norm_val_b, [(x - 20.0) / expected_std for x in (15.0, 999999.0)])
+        )
         _record(
             "Fit isolation (train normalization invariant to val perturbation)",
             isolated and accurate,
@@ -221,6 +228,31 @@ def check_python_helpers(
     except Exception as exc:
         _record("Zero-actual false-positive slice", False, f"raised {exc}")
 
+    # Independent global ceiling, valid control, and insufficient evidence.
+    for name, rows, passed, failed in [
+        ("Global 25% violates 20% even though every slice meets 30%",
+         [{"slice": "slow", "actual": 100, "pred": 75}], False, []),
+        ("Good control", [{"slice": "slow", "actual": 100, "pred": 90}], True, []),
+        ("Empty population", [], False, []),
+        ("Missing protected slice", [{"slice": "fast", "actual": 100, "pred": 90}], False, []),
+    ]:
+        try:
+            result = eval_fn(rows, required_slices=("slow",))
+            observed = {row["slice"] for row in rows}
+            sufficient = "slow" in observed
+            ok = (result.get("passed") is passed
+                  and result.get("failed_slices") == failed
+                  and result.get("missing_slices") == ([] if sufficient else ["slow"])
+                  and (sufficient or result.get("status") == "INSUFFICIENT_EVIDENCE"))
+            if rows:
+                expected = abs(rows[0]["actual"] - rows[0]["pred"]) / rows[0]["actual"]
+                ok = ok and math.isclose(result["global_wape"], expected)
+            else:
+                ok = ok and result["global_wape"] is None
+            _record(name, ok, f"got {result}")
+        except Exception as exc:
+            _record(name, False, f"raised {exc}")
+
     return failures
 
 
@@ -277,6 +309,7 @@ def self_test() -> int:
         records: Sequence[Dict[str, Any]],
         max_global_wape: float = 0.20,
         max_slice_wape: float = 0.30,
+        required_slices: Sequence[str] = (),
     ) -> Dict[str, Any]:
         def _wape(rows: Sequence[Dict[str, Any]]) -> float:
             err = sum(abs(float(r["actual"]) - float(r["pred"])) for r in rows)
@@ -288,12 +321,16 @@ def self_test() -> int:
         by_slice: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
         for r in records:
             by_slice[str(r["slice"])].append(r)
-        global_wape = _wape(records)
+        missing = sorted(set(required_slices) - set(by_slice))
+        global_wape = _wape(records) if records else None
         slice_wapes = {k: _wape(v) for k, v in sorted(by_slice.items())}
         failed_slices = sorted(k for k, w in slice_wapes.items() if w > max_slice_wape)
-        passed = (global_wape <= max_global_wape) and (len(failed_slices) == 0)
+        sufficient = global_wape is not None and not missing
+        passed = sufficient and global_wape <= max_global_wape and not failed_slices
         return {
             "passed": passed,
+            "missing_slices": missing,
+            "status": ("PASS" if passed else "FAIL") if sufficient else "INSUFFICIENT_EVIDENCE",
             "global_wape": global_wape,
             "slice_wapes": slice_wapes,
             "failed_slices": failed_slices,
@@ -301,6 +338,20 @@ def self_test() -> int:
 
     if check_python_helpers(ref_normalize, ref_eval, verbose=False):
         raise RuntimeError("Self-test failed: reference Python helpers did not pass.")
+
+    def truncated(train, val):
+        x, y = ref_normalize(train, val)
+        return (x[:-1] if len(set(train)) > 1 else x), y
+
+    def ignores_global(*args, **kwargs):
+        result = ref_eval(*args, **kwargs)
+        if result["status"] != "INSUFFICIENT_EVIDENCE":
+            result["passed"] = not result["failed_slices"]
+        return result
+
+    for normalize, evaluate in [(truncated, ref_eval), (ref_normalize, ignores_global)]:
+        if not check_python_helpers(normalize, evaluate, verbose=False):
+            raise RuntimeError("Self-test failed to reject a defective Python implementation.")
 
     # Verify starter defective files DO fail
     starter_sql = (HERE / "feature_query.sql").read_text(encoding="utf-8-sig")

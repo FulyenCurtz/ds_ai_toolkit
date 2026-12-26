@@ -18,7 +18,7 @@
 
 | Skill | When to Run | Session & Mode | What to Provide |
 | :--- | :--- | :--- | :--- |
-| **`/cold-audit`** | Before opening/merging a Medium or High PR | **Brand-new read-only / no-tools session** *(see [client-notes.md](client-notes.md))* | `.ds-toolkit/out/audit_packet.md` (or 1-paste via `ds_context_pack.py --with-skill cold-audit --copy`) |
+| **`/cold-audit`** | Before opening/merging a Medium or High PR | **Brand-new read-only / no-tools session** *(see [client-notes.md](client-notes.md))* | `.ds-toolkit/out/audit_packet.md` (or 1-paste via `ds_context_pack.py --with-skill cold-audit`) |
 | **`/hostile-check`** | Before presenting an EDA insight, segment root-cause, or ROI readout | **Brand-new read-only / no-tools session** *(see [client-notes.md](client-notes.md))* | Headline claim + slice/cohort definitions + aggregate numbers (**zero raw PII**) |
 | **`/rollover`** | Only when a genuinely long thread starts losing focus | **Same session, same mode** *(keeps KV prompt cache warm)* | Optional: current `HEAD` SHA + next concrete subtask |
 
@@ -29,7 +29,7 @@
 ## 3. Everyday Walkthrough: Troubleshooting a Model Slice or Adapting a Market
 
 1. **Ground the agent before editing:** Point it to `schemas/GRAIN_AND_JOINS.md`, the relevant zero-row `schemas/<schema>/<table>.yaml`, and `docs/NEGATIVE_KNOWLEDGE.md` (or `.ds-toolkit/NEGATIVE_KNOWLEDGE.md`).
-2. **Batch profiling safely:** If you need a warehouse sanity check, ask for **one compact Python/SQL profiling script** printing `<= 30` summary lines with explicit columns (no `SELECT *`) and Redshift `SORTKEY`/date or `LIMIT` bounds—never 1 check per turn.
+2. **Batch profiling safely:** If you need a warehouse sanity check, ask for **one compact Python/SQL profiling script** printing `<= 30` summary lines with explicit columns (no `SELECT *`) and selective date/sort-key filters and approved warehouse limits—never 1 check per turn.
 3. **Run slow jobs outside the agent loop:** If a Redshift query or training run takes more than ~1 minute, run it in your own terminal (or detached to a log file) instead of letting the agent poll in a loop.
 4. **Verify deterministically first:** Run your local invariant & slice tests (`pytest -q tests/invariants/`, or `uv run poe check` on `uv` repos). Let the agent fix implementation bugs; **require human review** before changing any test assertion, metric definition, or slice threshold.
 5. **Run a 1-shot cold audit (Medium/High only):**
@@ -39,14 +39,14 @@
      --intent "Verbatim business/model requirement" \
      --invariants "grain=1 row per entity_id + cutoff; no future/backfill leakage; target slice + global guardrail" \
      --eval-note "pytest: 18 passed; target slice WAPE 0.41->0.29, global WAPE 0.14->0.14" \
-     --with-skill cold-audit --copy
+     --with-skill cold-audit
    ```
-   Open a **brand-new read-only session** (see [client-notes.md](client-notes.md)), paste (`Ctrl+V`), and inspect any `P0`/`P1` concrete failure cases.
+   Review the file locally. Check the omitted-file counts against the local change list and resolve any INCOMPLETE status. Verify the test result against this revision. Paste approved content into a fresh isolated session following [client-notes.md](client-notes.md). Verify each significant finding with a concrete case.
 6. **Graduate newly discovered traps:** If you uncovered a permanent warehouse or market quirk (e.g., Japan timezone offset, stockout censoring flag, Canada currency conversion), add 1 bullet to `NEGATIVE_KNOWLEDGE.md`—and promote verified permanent traps into shared team docs or tests.
 
 ---
 
 ## 4. Per-IDE & Per-Agent Setup
 
-See **[docs/client-notes.md](client-notes.md)** for exact PyCharm, VS Code, GitHub Copilot, OpenAI Codex, and Claude Code tips (including zero double-loading rules and native cost/usage commands).
+See **[docs/client-notes.md](client-notes.md)** for client-specific discovery checks and fallbacks.
 - **Single-model default:** Stick to one approved default coding model inside a session (mid-thread model switching busts KV prompt caches). Only switch to a stronger reasoning model across fresh session boundaries (e.g., `/cold-audit` or `/hostile-check`).

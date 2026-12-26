@@ -10,7 +10,7 @@ Keep **`ds_ai_toolkit` + `ds_utils` + individual Project Repos** separate:
 - **ML dependency isolation:** Churn, demand forecasting, and recommendation repos often need conflicting library versions (`torch`, `lightgbm`, `scikit-learn`, `numpy`). Separate repos pinning immutable `ds_utils` tags avoid lockfile deadlocks.
 - **Smaller agent context:** One repo per model/problem keeps IDE indexing and agent search focused, cutting token waste.
 - **DLP blast radius:** Debugging one model cannot accidentally grep schemas or domain notes from an unrelated project.
-- **Tamper-resistant testing seam:** `ds_utils.testing` stays read-only inside `.venv`.
+- **Shared verification:** Use a clean CI installation and require review for contract edits. Local environments may be writable.
 
 ---
 
@@ -50,7 +50,7 @@ Adopt incrementally—do **not** force retroactive rewrites on stable legacy rep
     └── unit/                                 # Fast unit tests for helper logic
 ```
 
-**Outside the Git tree (Hard DLP Boundary):**
+**Outside the Git tree, with separate access controls**
 - Raw/cached Redshift extracts → OS cache directory managed by `ds_utils.io` (`$EXT_DATA_DIR` override)
 - Credentials → AWS IAM / SSO / Secrets Manager (never `.env` inside Git)
 - Experiment artifacts → Hosted tracking / S3 (never local `./mlruns/`)
@@ -77,9 +77,36 @@ Even when engineering owns and standardizes the central warehouse, four Redshift
 
 ---
 
+## Schema export
+
+From a toolkit checkout, preview the query with `python scripts/export_redshift_schema.py --database warehouse --tables analytics.fact_orders --dry-run-sql`. Add `--include-table-info` for the optional physical layout query. Live export needs an approved driver and connection. For an existing corporate connector, run the reviewed column query there and render the resulting JSON array locally.
+
+```bash
+python scripts/export_redshift_schema.py --database warehouse --tables analytics.fact_orders --from-json "<outside-git>/catalog.json" --out-dir "<project>/schemas"
+```
+
+Both modes require a database and explicit `--tables` or `--config` list. JSON rows must identify database_name, schema_name, table_name, column_name and ordinal_position. Include data_type and is_nullable for usable contracts. Use ordinary lowercase schema/table names. Each requested table must return columns with unique names and positions. Extra tables and other databases are ignored. Remarks are omitted. Review the remaining identifiers and types for sensitivity before sharing. Regenerate older JSON missing database identity. Export into a fresh folder when replacing legacy YAML or changing databases, then compare and review the changes.
+
+See [AWS column metadata](https://docs.aws.amazon.com/redshift/latest/dg/r_SVV_ALL_COLUMNS.html) and [warehouse query limits](https://docs.aws.amazon.com/redshift/latest/dg/cm-c-wlm-query-monitoring-rules.html). LIMIT controls returned rows. Constrain scanned data separately.
+
 ## 5. Adopting on Existing `pip` Repos vs. New `uv` Repos
 
 | Repo Type | Recommended Steps |
 | :--- | :--- |
 | **Existing `pip` / `requirements.txt` repo** *(98% today)* | 1. Run `toolkit_sync.py install --target-repo <repo> --verify` (overlay mode — zero PR noise).<br>2. Export 5–10 core table YAMLs into `schemas/` via `SVV_ALL_COLUMNS` + add 10-line `GRAIN_AND_JOINS.md`.<br>3. Add 1 fast synthetic invariant test file under `tests/invariants/` run with your existing `pytest -q`. |
 | **New or migrating `uv` repo** *(e.g., new market model)* | Start from [`templates/uv-project-starter/`](../templates/uv-project-starter/README.md) (`pyproject.toml`, `uv.lock`, pinned `ds-utils` tag, `ruff`, `poe check`, committed `.github/` config, and [`templates/ci-caller.yml`](../templates/ci-caller.yml)). |
+
+## Before production use
+
+Adapt the [CI caller](../templates/ci-caller.yml) with the approved workflow revision and project install steps. The caller checks that invariant tests exist and runs the suite in CI. The reusable workflow emits advisory test-edit warnings. Configure required status checks and [required code-owner review](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) on the protected branch. Replace the placeholder team in this example and include any actual model settings paths.
+
+~~~text
+/tests/invariants/  @org/ml-reviewers
+/contracts.py       @org/ml-reviewers
+/contracts/         @org/ml-reviewers
+/config/            @org/ml-reviewers
+/configs/           @org/ml-reviewers
+/.github/           @org/ml-reviewers
+~~~
+
+Verify a proposed threshold edit requires approval and that removing all invariant tests fails CI.

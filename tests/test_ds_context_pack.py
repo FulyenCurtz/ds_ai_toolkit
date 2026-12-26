@@ -61,7 +61,7 @@ class ContextPackTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmpdir, onerror=_force_remove_readonly)
 
-    def test_excluded_filename_pii_never_leaks_and_complete_status(self) -> None:
+    def test_excluded_filename_pii_never_leaks_and_requires_review(self) -> None:
         (self.tmpdir / "src" / "features.py").write_text("def feat(x):\n    return x * 2\n", encoding="utf-8")
         # Commit an excluded CSV whose filename contains a synthetic email address
         bad_csv = self.tmpdir / "customers_alice.smith@example.org.csv"
@@ -94,7 +94,31 @@ class ContextPackTests(unittest.TestCase):
         self.assertNotIn("alice.smith@example.org", text)
         self.assertNotIn("customers_", text)
         self.assertIn("`.csv` (1)", text)
-        self.assertIn("**Audit Completeness:** `COMPLETE`", text)
+        self.assertIn("**Audit Completeness:** `INCOMPLETE", text)
+        self.assertIn("excluded path(s) require separate review", text)
+
+    def test_clean_packet_and_omitted_model_settings(self):
+        out = self.tmpdir / ".ds-toolkit/out/audit_packet.md"
+        (self.tmpdir / ".git/info/exclude").write_text(".ds-toolkit/\n")
+        (self.tmpdir / "src/features.py").write_text("factor = 2\n")
+        _run(["git", "commit", "-am", "change implementation"], self.tmpdir)
+        args = [sys.executable, str(PACK_SCRIPT), "--repo", str(self.tmpdir),
+                "--intent", "scale features", "--invariants", "keep all slices",
+                "--eval-note", "pytest passed"]
+        for extra, status in [([], "`COMPLETE`"), (["--base", "missing"], "`INCOMPLETE"),
+                              (["--max-tokens", "200"], "`INCOMPLETE")]:
+            res = _run(args + extra, ROOT)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("**Audit Completeness:** " + status, out.read_text(encoding="utf-8"))
+        (self.tmpdir / "config").mkdir()
+        (self.tmpdir / "config/model.yaml").write_text("priority_slices: []\n")
+        _run(["git", "add", "config"], self.tmpdir)
+        _run(["git", "commit", "-m", "change model config"], self.tmpdir)
+        self.assertEqual(_run(args, ROOT).returncode, 0)
+        text = out.read_text(encoding="utf-8")
+        self.assertIn("**Audit Completeness:** `INCOMPLETE", text)
+        self.assertIn("`.yaml` (1)", text)
+        self.assertNotIn("priority_slices", text)
 
     def test_dirty_tree_and_missing_eval_note_mark_incomplete(self) -> None:
         (self.tmpdir / "src" / "features.py").write_text("def feat(x):\n    return x + 1\n", encoding="utf-8")
@@ -214,7 +238,10 @@ class ContextPackTests(unittest.TestCase):
             ROOT,
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        self.assertIn("CLAUDE_DIR_MARKER", out_file.read_text(encoding="utf-8"))
+        packet = out_file.read_text(encoding="utf-8")
+        self.assertIn("CLAUDE_DIR_MARKER", packet)
+        self.assertIn("missing invariants", packet)
+        self.assertLess(packet.index("**Audit Completeness:**"), packet.index("CLAUDE_DIR_MARKER"))
 
 
 if __name__ == "__main__":

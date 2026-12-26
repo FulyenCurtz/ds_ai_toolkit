@@ -1,5 +1,5 @@
 # Workspace Agent Instructions (Python + SQL / AWS Redshift ML)
-<!-- Keep strictly < 60 lines & byte-stable for KV cache. Canonical cross-tool file (Copilot, Codex, Claude Code); do NOT duplicate into .github/copilot-instructions.md or full CLAUDE.md. -->
+<!-- Keep project instructions short. Check the active client for overlapping instruction sources. -->
 
 ## 1. Stakes & Planning
 - **Low stakes** (ad-hoc query, small cleanup): 1 short thread, quick sanity check, skip `/cold-audit` and `/hostile-check`. <!-- Avoids review overhead on trivial edits. -->
@@ -8,13 +8,13 @@
 
 ## 2. Token Budget, Safe Warehouse Queries & Context Hygiene
 - **Concise Replies (`<= 15` lines):** Report outcome, exact changed paths/metrics, and open decisions only; never echo unchanged files. <!-- Controls 3x-5x output-token multiplier. -->
-- **Batch Profiling & Warehouse Limits:** Never inspect data 1 check per turn or read huge `.sql`/log files wholesale. Run **one compact profiling script** (`<= 30` summary lines: shape, grain, nulls, date range, slice counts) using **read-only access, explicit column lists (no `SELECT *`), and Redshift `SORTKEY`/date or `LIMIT` bounds**. <!-- Prevents multi-turn EDA token burn and full-table warehouse scans. -->
+- **Profile efficiently.** Batch related checks and return aggregates only. Use approved read-only access, explicit columns, selective date filters and warehouse query limits. LIMIT alone does not bound scans.
 - **No Polling on Slow Jobs:** Never loop/poll slow SQL queries, backfills, or model training inside agent turns—print the command for the user's terminal or run detached and inspect once finished. <!-- Avoids quadratic context re-billing with zero new signal. -->
 - **Circuit Breaker & Rollover:** If the same test/SQL error or unchanged read repeats 3 times, STOP and escalate. On genuinely long tasks losing focus, run `/rollover` in the current chat & current mode to emit a `<= 15`-line pointer card without busting prompt cache. <!-- Stops runaway retry loops and context rot. -->
 
 ## 3. Hard Quality, ML Integrity & Anti-Bias Rails
-- **Builder Never Weakens Its Own Gate:** If a `pytest` assertion, slice/OOT threshold, or schema check fails, STOP and provide: *(1) original requirement, (2) proposed change, (3) smallest compliant fix, (4) tradeoffs, (5) recommendation*. Never relax bounds, add skips, filter failing rows, or hide a degraded slice behind an aggregate metric. <!-- Counters documented agent reward hacking / test tampering. -->
-- **Check `ds_utils` & Zero-Row Schemas First:** Before writing custom helpers or warehouse SQL, inspect `schemas/` (`GRAIN_AND_JOINS.md` + table YAMLs) and run `python -c "import ds_utils; print(ds_utils.api_summary())"` (if installed). Never assume Redshift `PK`/`UNIQUE`/`FK` constraints are enforced. <!-- Prevents column hallucination, duplicate helpers, and silent 1:N join fan-out. -->
+- **Repair the implementation and rerun checks.** Keep the original acceptance criteria fixed. Pause for human review before changing assertions, skips, metric definitions, evaluation populations, thresholds or access. Escalate ambiguous requirements with the failing case and smallest proposed fix.
+- **Ground SQL and features.** Consult schemas, grain and joins, and available ds_utils documentation first. Check point-in-time availability and exact keys. Compare protected slices and incumbent on the same out-of-time population. Missing evidence blocks approval.
 - **Copy-or-Abstain & Anti-Capitulation:** Copy commit SHAs, file paths, and numeric metrics verbatim from live output—never from memory. If a user suggestion introduces leakage, join fan-out, or slice regression, verify empirically and push back plainly. <!-- Prevents hallucinated metrics and confirmation sycophancy. -->
 - **DLP & File Hygiene:** Never commit or paste raw customer rows, PII, credentials, or `*.ipynb` files; keep raw data/caches outside the Git tree. <!-- Ignore files (.gitignore, .copilotignore, .aiignore) do NOT block agent shell reads. -->
 

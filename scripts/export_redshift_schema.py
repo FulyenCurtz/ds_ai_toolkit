@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Zero-row AWS Redshift schema exporter over SVV_ALL_COLUMNS (pure Python 3.9+ stdlib).
 
-Generates compact, PII-free YAML metadata files under `schemas/<schema>/<table>.yaml`
+Generates allowlisted YAML metadata without remarks or sample values files under `schemas/<schema>/<table>.yaml`
 containing ONLY column names, Redshift data types, nullability, and optional dist/sort keys
 (strictly ZERO sample rows). Uses `SVV_ALL_COLUMNS` to cover native Redshift tables,
 views, and Glue/Spectrum external tables without `PG_TABLE_DEF` search_path blind spots.
@@ -23,7 +23,6 @@ import json
 import os
 import re
 import sys
-from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -63,29 +62,30 @@ def load_table_specs(cli_tables: Sequence[str], config_path: str) -> List[Tuple[
     return result
 
 
-def build_svv_columns_sql(tables: Sequence[Tuple[str, str]]) -> str:
+def build_svv_columns_sql(database: str, tables: Sequence[Tuple[str, str]]) -> str:
     """Build a strictly read-only SVV_ALL_COLUMNS query for validated (schema, table) pairs."""
     predicates = [
-        f"(LOWER(schema_name) = '{schema}' AND LOWER(table_name) = '{table}')"
+        f"(schema_name = '{schema}' AND table_name = '{table}')"
         for schema, table in tables
     ]
     where_clause = "\n   OR ".join(predicates)
     return (
         "SELECT\n"
-        "    LOWER(schema_name) AS schema_name,\n"
-        "    LOWER(table_name) AS table_name,\n"
+        "    database_name,\n"
+        "    schema_name,\n"
+        "    table_name,\n"
         "    column_name,\n"
         "    ordinal_position,\n"
         "    data_type,\n"
-        "    is_nullable,\n"
-        "    remarks\n"
+        "    is_nullable\n"
         "FROM svv_all_columns\n"
-        "WHERE " + where_clause + "\n"
+        "WHERE database_name = '" + database.replace("'", "''") + "'\n"
+        "  AND (" + where_clause + ")\n"
         "ORDER BY schema_name, table_name, ordinal_position;"
     )
 
 
-def build_svv_table_info_sql(tables: Sequence[Tuple[str, str]]) -> str:
+def build_svv_table_info_sql(database: str, tables: Sequence[Tuple[str, str]]) -> str:
     """Optional read-only SVV_TABLE_INFO query for diststyle/sortkey metadata (if permitted)."""
     predicates = [
         f"(LOWER(\"schema\") = '{schema}' AND LOWER(\"table\") = '{table}')"
@@ -100,16 +100,17 @@ def build_svv_table_info_sql(tables: Sequence[Tuple[str, str]]) -> str:
         "    sortkey1,\n"
         "    sortkey_num\n"
         "FROM svv_table_info\n"
-        "WHERE " + where_clause + ";"
+        "WHERE \"database\" = '" + database.replace("'", "''") + "'\n"
+        "  AND (" + where_clause + ");"
     )
 
 
 def yaml_quote(val: str) -> str:
-    s = str(val).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", " ")
-    return f'"{s}"'
+    return json.dumps(str(val), ensure_ascii=False)
 
 
 def render_table_yaml(
+    database: str,
     schema: str,
     table: str,
     columns: Sequence[Dict[str, Any]],
@@ -120,8 +121,9 @@ def render_table_yaml(
     lines = [
         "# Zero-row AWS Redshift metadata exported via SVV_ALL_COLUMNS (STRICTLY ZERO SAMPLE ROWS)",
         "# Reminder: Redshift PK/UNIQUE/FK constraints are UNENFORCED planner hints — verify grain in GRAIN_AND_JOINS.md.",
-        f"schema: {schema}",
-        f"table: {table}",
+        f"database: {yaml_quote(database)}",
+        f"schema: {yaml_quote(schema)}",
+        f"table: {yaml_quote(table)}",
         f"exported_at_utc: {yaml_quote(ts)}",
     ]
     if table_info:
@@ -134,11 +136,10 @@ def render_table_yaml(
     for col in sorted_cols:
         cname = str(col["column_name"])
         dtype = str(col.get("data_type") or "unknown")
-        nullable = str(col.get("is_nullable") or "YES").upper() in {"YES", "TRUE", "1", "T"}
-        entry = f"  - name: {cname}\n    type: {yaml_quote(dtype)}\n    nullable: {'true' if nullable else 'false'}"
-        remarks = str(col.get("remarks") or "").strip()
-        if remarks:
-            entry += f"\n    remarks: {yaml_quote(remarks[:160])}"
+        nullable = {"YES": "true", "NO": "false", "": "null"}.get(
+            str(col.get("is_nullable") or "").upper(), "null"
+        )
+        entry = f"  - name: {yaml_quote(cname)}\n    type: {yaml_quote(dtype)}\n    nullable: {nullable}"
         lines.append(entry)
     return "\n".join(lines) + "\n"
 
@@ -146,24 +147,46 @@ def render_table_yaml(
 def write_schema_yamls(
     rows: Iterable[Dict[str, Any]],
     out_dir: Path,
+    database: str,
+    tables: Sequence[Tuple[str, str]],
     table_info_map: Optional[Dict[Tuple[str, str], Dict[str, Any]]] = None,
 ) -> List[Path]:
-    grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    # Only allowlisted identifiers may become paths, even for a broad offline catalog.
+    grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = {key: [] for key in tables}
     for row in rows:
-        schema = str(row["schema_name"]).strip().lower()
-        table = str(row["table_name"]).strip().lower()
-        grouped[(schema, table)].append(row)
+        if not isinstance(row, dict) or not row.get("database_name"):
+            raise ValueError("Every input row must identify database_name.")
+        if row["database_name"] != database:
+            continue
+        key = (row["schema_name"], row["table_name"])
+        if key in grouped:
+            grouped[key].append(row)
+
+    # Validate the entire request before changing any files.
+    planned: Dict[Path, str] = {}
+    for (schema, table), cols in sorted(grouped.items()):
+        if not cols:
+            raise ValueError(f"No metadata for requested table {schema}.{table}")
+        names = [col["column_name"] for col in cols]
+        positions = [int(col["ordinal_position"]) for col in cols]
+        if (not all(isinstance(n, str) and n.strip() for n in names)
+                or len(set(names)) != len(cols) or len(set(positions)) != len(cols)
+                or min(positions) < 1):
+            raise ValueError(f"Invalid or duplicate column metadata for {schema}.{table}")
+        path = out_dir / schema / f"{table}.yaml"
+        if path.is_symlink() or out_dir.resolve() not in path.resolve().parents:
+            raise ValueError("Schema output must stay inside the selected directory")
+        if path.exists() and f"database: {yaml_quote(database)}" not in path.read_text(encoding="utf-8").splitlines():
+            raise ValueError(f"Existing {path} has a different or unknown database. Review before replacing.")
+        info = (table_info_map or {}).get((schema, table))
+        planned[path] = render_table_yaml(database, schema, table, cols, table_info=info)
 
     written: List[Path] = []
-    for (schema, table), cols in sorted(grouped.items()):
-        tdir = out_dir / schema
-        tdir.mkdir(parents=True, exist_ok=True)
-        out_path = tdir / f"{table}.yaml"
-        tinfo = (table_info_map or {}).get((schema, table))
-        content = render_table_yaml(schema, table, cols, table_info=tinfo)
-        with out_path.open("w", encoding="utf-8", newline="\n") as fh:
+    for path, content in planned.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8", newline="\n") as fh:
             fh.write(content)
-        written.append(out_path)
+        written.append(path)
     return written
 
 
@@ -207,7 +230,7 @@ def fetch_live_redshift(
                     "Use --dry-run-sql or --from-json <exported_rows.json>, or run inside an environment with your Redshift driver."
                 ) from exc
 
-    col_sql = build_svv_columns_sql(tables)
+    col_sql = build_svv_columns_sql(database, tables)
     col_rows: List[Dict[str, Any]] = []
     info_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
@@ -220,7 +243,7 @@ def fetch_live_redshift(
 
         if include_table_info:
             try:
-                cur.execute(build_svv_table_info_sql(tables))
+                cur.execute(build_svv_table_info_sql(database, tables))
                 iheaders = [d[0].lower() for d in cur.description]
                 for tup in cur.fetchall():
                     rec = dict(zip(iheaders, tup))
@@ -269,19 +292,22 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     try:
+        tables = load_table_specs(args.tables, args.config)
+        database = args.database.strip()
+        if not database or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", database):
+            raise ValueError("Specify a simple database identifier via --database or REDSHIFT_DATABASE.")
         if args.from_json:
             rows = json.loads(Path(args.from_json).read_text(encoding="utf-8-sig"))
             if not isinstance(rows, list):
                 raise ValueError("--from-json must contain a JSON array of row objects.")
-            written = write_schema_yamls(rows, Path(args.out_dir))
+            written = write_schema_yamls(rows, Path(args.out_dir), database, tables)
             print(f"Wrote {len(written)} zero-row Redshift schema YAML(s) to {args.out_dir}.")
             return 0
 
-        tables = load_table_specs(args.tables, args.config)
         if args.dry_run_sql:
-            print(build_svv_columns_sql(tables))
+            print(build_svv_columns_sql(database, tables))
             if args.include_table_info:
-                print("\n-- Optional SVV_TABLE_INFO query:\n" + build_svv_table_info_sql(tables))
+                print("\n-- Optional SVV_TABLE_INFO query:\n" + build_svv_table_info_sql(database, tables))
             return 0
 
         if not args.host or not args.database or not args.user:
@@ -291,9 +317,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
         password = os.environ.get("REDSHIFT_PASSWORD", "")
         rows, info_map = fetch_live_redshift(
-            tables, args.host, args.port, args.database, args.user, password, args.include_table_info
+            tables, args.host, args.port, database, args.user, password, args.include_table_info
         )
-        written = write_schema_yamls(rows, Path(args.out_dir), table_info_map=info_map)
+        written = write_schema_yamls(rows, Path(args.out_dir), database, tables, table_info_map=info_map)
         print(f"Exported {len(written)} zero-row Redshift schema YAML(s) into {args.out_dir}.")
         return 0
     except Exception as exc:

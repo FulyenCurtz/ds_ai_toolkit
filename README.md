@@ -10,8 +10,8 @@ Licensed under **[`MIT-0` (MIT No Attribution)](LICENSE)** — zero third-party 
 
 This repo is **Layer 1** of a clean 3-repo Data Science stack designed so **switching between Copilot, Codex, and Claude Code requires near-zero rework**:
 
-1. **`ds_ai_toolkit` (this repo — Process, Skills & Guardrails):** Canonical `<60`-line root `AGENTS.md` (zero double-loading), flat open-standard Agent Skills (`.agents/skills/<name>/SKILL.md`), read-only diff packaging, conflict-safe skill syncing, reusable CI guardrails, starter templates, and distilled research. Zero runtime ML or warehouse dependencies.
-2. **`ds_utils` (Team Python Package — Read-Only Executable Referee):** 100% vendor-proof version-pinned shared utilities (`ds_utils.testing` leakage/grain/slice/market invariants, `ds_utils.io` outside-repo data paths, `ds_utils.redshift` zero-row schema export). See [docs/ds-utils-integration-spec.md](docs/ds-utils-integration-spec.md).
+1. **`ds_ai_toolkit` (this repo — Process, Skills & Guardrails):** Canonical `<60`-line root `AGENTS.md` (local conflict checks), flat open-standard Agent Skills (`.agents/skills/<name>/SKILL.md`), read-only diff packaging, conflict-safe skill syncing, reusable CI guardrails, starter templates, and distilled research. Zero runtime ML or warehouse dependencies.
+2. **`ds_utils` (Team Python Package — Shared validation plan):** Proposed version-pinned shared utilities (`ds_utils.testing` leakage/grain/slice/market invariants, `ds_utils.io` outside-repo data paths, `ds_utils.redshift` zero-row schema export). See [docs/ds-utils-integration-spec.md](docs/ds-utils-integration-spec.md).
 3. **Project Repos (Core ML / Troubleshooting / Market Adaptation):** Clean separation between `src/`, `sql/`, `schemas/` (zero-row Redshift metadata), `analysis/` (`.py` scripts with optional `# %%` cells), and `tests/invariants/`. See [docs/project-repo-guide.md](docs/project-repo-guide.md).
 
 ---
@@ -43,12 +43,12 @@ This repo is **Layer 1** of a clean 3-repo Data Science stack designed so **swit
 | `docs/ds-utils-integration-spec.md` | Blueprint for Layer 2 (`ds_utils`): read-only `ds_utils.testing` referees, outside-repo `ds_utils.io`, `SVV_ALL_COLUMNS` exporter, `py.typed` + `API_SUMMARY.md`. |
 | `docs/project-repo-guide.md` | Project repo conventions for both `pip`/`requirements.txt` (existing repos) and `uv`/`pyproject.toml` (new repos), Redshift guardrails, and plain-`.py` `analysis/` workflows. |
 | `examples/ml-slice-and-leakage-check/` | 15-minute offline synthetic exercise (pure Python stdlib + SQLite) demonstrating join fan-out, backfill leakage, scaler fit leakage, and aggregate-vs-slice regression hiding. |
-| `scripts/toolkit_sync.py` | Stdlib Python CLI (`install`, `verify`, `uninstall`) supporting overlay or tracked mode, `--client {auto,copilot,codex,claude,copilot-legacy}`, optional `--claude-bridge`, and zero double-loading guards. |
+| `scripts/toolkit_sync.py` | Stdlib Python CLI (`install`, `bootstrap`, `verify`, `uninstall`) supporting overlay or tracked mode, `--client {auto,copilot,codex,claude,copilot-legacy}`, optional `--claude-bridge`, and local conflict checks. |
 | `scripts/ds_context_pack.py` | Zero-token, read-only diff packager with full-packet DLP warning/redaction, explicit `INCOMPLETE` detection, bidirectional test-tamper watch, and `--with-skill` / `--copy` 1-paste mode (searches `.agents/`, `.claude/`, `.github/` skills). |
-| `scripts/export_redshift_schema.py` | Zero-row AWS Redshift schema exporter over `SVV_ALL_COLUMNS` (`--dry-run-sql` works with zero DB drivers; live mode writes PII-free `schemas/*.yaml`). |
+| `scripts/export_redshift_schema.py` | Zero-row AWS Redshift schema exporter over `SVV_ALL_COLUMNS` (`--dry-run-sql` works with zero DB drivers; see [schema export and migration](docs/project-repo-guide.md#schema-export) for required database and table filters). |
 | `templates/` | Starter `NEGATIVE_KNOWLEDGE.md`, `GRAIN_AND_JOINS.md`, reusable CI caller, and minimal `pip` + `uv` project starters. |
 | `research/` | Distilled, teammate-ready research notes separating reported empirical results from team defaults/hypotheses. |
-| `tests/` | Stdlib `unittest` regression suite verifying sync safety, zero double-loading conflicts, DLP redaction, `INCOMPLETE` flagging, tamper watch, and schema exporter. |
+| `tests/` | Stdlib `unittest` regression suite verifying sync safety, local conflict checks, DLP redaction, `INCOMPLETE` flagging, tamper watch, and schema exporter. |
 
 ---
 
@@ -70,11 +70,21 @@ python scripts/toolkit_sync.py install --target-repo "<path-to-work-ds-repo>" --
 python scripts/toolkit_sync.py install --target-repo "<path-to-work-ds-repo>" --client claude --verify
 ```
 - Uses `.git/info/exclude` (UTF-8 no-BOM) so company `.gitignore` and PR diffs stay untouched.
-- Refuses tracked collisions, unmanaged untracked collisions, AND double-loading conflicts (coexisting `.github/copilot-instructions.md` or duplicate skill directories) (`exit 2`), and tracks SHA-256 checksums so `uninstall` never deletes locally edited files.
+- Refuses tracked collisions, unmanaged untracked collisions, AND double-loading conflicts (coexisting `.github/copilot-instructions.md` or duplicate skill directories) (`exit 2`), and tracks SHA-256 checksums so `uninstall` preserves locally edited files by default and leaves generated packets for manual review.
 - Fill the 4-line repo override stub at the bottom of `AGENTS.md`.
 - Once your team decides to standardize a repo permanently, pass `--mode tracked` and wire `.github/workflows/ci.yml` using [`templates/ci-caller.yml`](templates/ci-caller.yml).
 
-### 3. Run a Cold Audit on a Consequential Change
+### 3. Set up a fresh clone of an already standardized project
+
+When the project already tracks AGENTS.md and the three skills, install just the ignored audit helper from an approved toolkit checkout.
+
+```bash
+python scripts/toolkit_sync.py bootstrap --target-repo "<path-to-work-ds-repo>"
+```
+
+Bootstrap preserves the tracked configuration. For older tracked Codex installations, add the three reviewed `agents/openai.yaml` policy files alongside the respective skills in the project first. The command verifies files. [Check actual client behavior](docs/client-notes.md) separately.
+
+### 4. Run a Cold Audit on a Consequential Change
 Run your normal tests first (`pytest -q`), then package the diff:
 ```bash
 python .ds-toolkit/ds_context_pack.py \
@@ -82,9 +92,9 @@ python .ds-toolkit/ds_context_pack.py \
   --intent "Fix demand forecast under-prediction on slow-moving SKUs without degrading global WAPE" \
   --invariants "grain=1 row per sku_id + forecast_date; no post-cutoff stockout cols; slow-mover bias within +/-5%" \
   --eval-note "pytest: 18 passed, 0 failed; slow-mover WAPE 0.41 -> 0.29, global WAPE 0.14 -> 0.14" \
-  --with-skill cold-audit --copy
+  --with-skill cold-audit
 ```
-Open a **brand-new read-only session** in your preferred tool (see [docs/client-notes.md](docs/client-notes.md)), paste (`Ctrl+V`), and review findings.
+Review the packet locally before sharing. An omitted path, missing intent, missing invariants or missing evaluation note makes the audit INCOMPLETE. Review omitted files separately and verify the actual test run on the same revision. A typed note is self-reported. Use a [fresh isolated session](docs/client-notes.md). Clipboard copy is optional.
 
 ---
 
