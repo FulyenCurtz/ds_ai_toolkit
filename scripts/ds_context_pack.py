@@ -87,6 +87,23 @@ DENIED_FILENAMES = {
 
 DENIED_STEM_KEYWORDS = ("secret", "credential", "passwd", "password")
 
+# Excluded docs, ignore files, and lockfiles do not require separate code/config audit review.
+# Any OTHER excluded path (e.g., config/*.yaml, .csv, .ipynb, .sh, .json, .toml) flags INCOMPLETE.
+BENIGN_EXCLUDED_EXTS = {".md", ".rst"}
+BENIGN_EXCLUDED_FILENAMES = {
+    ".gitignore",
+    ".gitattributes",
+    ".editorconfig",
+    ".python-version",
+    "license",
+    "uv.lock",
+    "poetry.lock",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "pipfile.lock",
+}
+
 SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 REMOVED_TAMPER_PATTERNS = re.compile(
@@ -332,6 +349,24 @@ def is_excluded_path(rel_path: str) -> bool:
     return True
 
 
+def is_benign_excluded_path(rel_path: str) -> bool:
+    """Return True only for plain docs, ignore files, and lockfiles safe to omit without INCOMPLETE."""
+    norm = rel_path.replace("\\", "/").removeprefix("./")
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return False
+    name_low = parts[-1].lower()
+    if name_low in BENIGN_EXCLUDED_FILENAMES:
+        return True
+    suffix = Path(name_low).suffix
+    if suffix in BENIGN_EXCLUDED_EXTS:
+        # Never treat agent instruction/skill markdown changes as benign omissions.
+        if name_low in {"agents.md", "claude.md", "skill.md", "copilot-instructions.md"}:
+            return False
+        return True
+    return False
+
+
 def is_test_or_contract_path(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/").removeprefix("./").lower()
     parts = [p for p in norm.split("/") if p]
@@ -531,8 +566,9 @@ def build_packet(args: argparse.Namespace) -> Tuple[str, int, Dict[str, int], Li
         incomplete_reasons.append(
             f"working tree dirty ({len(dirty_lines)} uncommitted path(s) omitted; commit or pass --include-working-tree)"
         )
-    if skipped_paths:
-        incomplete_reasons.append(f"{len(skipped_paths)} excluded path(s) require separate review")
+    material_skipped = [p for p in skipped_paths if not is_benign_excluded_path(p)]
+    if material_skipped:
+        incomplete_reasons.append(f"{len(material_skipped)} excluded path(s) require separate review")
     if any("\nBinary files " in chunk for _, chunk in included_chunks):
         incomplete_reasons.append("binary changes require separate review")
     if any(Path(p).suffix.lower() == ".ipynb" for p in skipped_paths):

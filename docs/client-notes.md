@@ -1,16 +1,39 @@
-# Client setup and verification
+# Client Setup & Verification (PyCharm, VS Code × Copilot, Codex, Claude Code)
 
-Keep one copy of each skill. Use the default overlay while evaluating clients on separate machines. For a shared tracked installation, choose one directory and use the paste fallback for other clients. The installer checks files and Git exclusions. Actual discovery, permissions and policy depend on the deployed build.
+> **Purpose:** Keep vendor- and IDE-specific setup details out of always-on `AGENTS.md` so they never burn system tokens on every turn. Actual discovery, permissions, and policy always depend on the deployed corporate build—smoke-test locally before using project data.
 
-| Client | Documented setup | Local smoke test |
-| --- | --- | --- |
-| [Copilot](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills) | Use the default `.agents/skills/` or the Claude preset. Older builds can try `--client copilot-legacy`. GitHub documents IDE skill support in Agent mode. | Check the customization panel and skill list in the installed JetBrains or VS Code plugin. In Ask mode paste the packaged review and turn off automatic editor context where available. |
-| [Codex](https://developers.openai.com/codex/skills/) | Default `.agents/skills/`. Each skill includes `agents/openai.yaml` with `policy.allow_implicit_invocation: false`. | Find the skill via the picker or explicit `$cold-audit`. Check that an ordinary coding request does not invoke it. |
-| [Claude Code](https://code.claude.com/docs/en/memory) | Use `--client claude` for `.claude/skills/`. Direct AGENTS.md support requires v2.1.277+ and compatible settings. Use `--claude-bridge` for the one-line import when needed. | Check loaded instructions. Ancestor or local CLAUDE.md, .claude/CLAUDE.md and CLAUDE.local.md can suppress fallback. Check the skill picker separately. |
+---
 
-## Before using project data
+## 1. Cross-Tool Compatibility Matrix (Zero Double-Loading)
 
-1. Start in a throwaway checkout with synthetic data. Verify the active instructions include the project's exact fast check command. Resolve conflicting existing instructions with their owner. Avoid `--force` for onboarding.
-2. Confirm the client can run the approved local checks. For an independent review, start a new session with tool access disabled where supported. Read-only modes may still read other files. If necessary use an isolated workspace with only the approved packet, no credentials and no attached files. Confirm the review returns INCOMPLETE for a deliberately incomplete packet.
-3. Validate storage, network, tool and warehouse permissions with the work environment owner. Ignore files, a virtual environment and prompt instructions cannot enforce these boundaries. Restrict access at the OS, sandbox and warehouse levels. Review metadata before sharing it with a hosted model.
-4. Record the verified client, version and limitations in the internal project guide. Repeat after major upgrades. If native invocation is unavailable, package the skill text with `--with-skill cold-audit` and review the generated file before pasting it.
+| Config Surface | PyCharm | VS Code | GitHub Copilot | OpenAI Codex | Claude Code |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Root `AGENTS.md` ONLY** *(canonical default)* | Native | Native | Native | Native | Native fallback *(v2.1.277+ when no `CLAUDE.md`)* |
+| **1-line `CLAUDE.md` (`@AGENTS.md`)** *(optional for Claude Code `< 2.1.277`)* | Safe | Safe | ~3 tokens literal *(no `@` expansion)* | Ignored | Resolves `AGENTS.md` once |
+| **`.agents/skills/<name>/SKILL.md`** *(default `--client auto`)* | Native *(Copilot / Codex)* | Native *(Copilot / Codex)* | Native | Native | **No** *(use `--client claude`)* |
+| **`.claude/skills/<name>/SKILL.md`** *(`--client claude`)* | Native *(Copilot / Claude Code)* | Native *(Copilot / Claude Code)* | Native | **No** *(use `.agents/skills/`)* | Native |
+| **`.github/skills/<name>/SKILL.md`** *(`--client copilot-legacy`)* | Native *(older Copilot builds)* | Native *(Copilot)* | Native | **No** | **No** |
+
+**Hard rules to prevent double-loading:**
+- Never keep both `AGENTS.md` and `.github/copilot-instructions.md` (Copilot loads both additively).
+- Never copy or symlink `CLAUDE.md -> AGENTS.md` while Copilot is active (double-loads in Copilot; symlinks break on Windows). Use `--claude-bridge` (strictly 1-line `@AGENTS.md`) only if needed.
+- Keep **one** skill directory per repo (or use local overlay installs while evaluating clients on separate laptops).
+
+---
+
+## 2. Per-Client Setup & Local Smoke Tests
+
+| Client | Documented Setup & Tips | Local Smoke Test |
+| :--- | :--- | :--- |
+| **[GitHub Copilot](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills)** *(PyCharm, VS Code, CLI)* | Default `.agents/skills/` or `--client claude` (`--client copilot-legacy` for older builds). Reopen PyCharm Chat after install; **Mark Excluded** on `.venv/`; use `/usage`, `/context`, `/limits` in CLI. *(Note: native Windows paths work cleanly; PyCharm over WSL2 can miss root files. `.copilotignore` is unsupported and Copilot ignores PyCharm `.aiignore`.)* | Verify loaded instructions and skill list in PyCharm/VS Code settings. For cold audits in Ask mode, toggle active-file auto-context **OFF** and paste the reviewed packet. |
+| **[OpenAI Codex](https://developers.openai.com/codex/skills/)** *(CLI / IDE)* | Default `.agents/skills/`. Each skill includes `agents/openai.yaml` with `policy.allow_implicit_invocation: false`. | Confirm `/cold-audit` appears in the picker or explicit `$cold-audit`, and verify an ordinary coding prompt does **not** implicitly invoke it. |
+| **[Claude Code](https://code.claude.com/docs/en/memory)** *(CLI / IDE)* | Use `--client claude` for `.claude/skills/`. Direct `AGENTS.md` fallback requires v2.1.277+ (and no ancestor/local `CLAUDE.md`, `.claude/CLAUDE.md`, or `CLAUDE.local.md`); use `--claude-bridge` if needed. Use `/cost` for session spend and `--permission-mode plan` for read-only reviews. | Confirm loaded project instructions and skill picker separately; configure `permissions.deny` alongside OS/outside-repo isolation. |
+
+---
+
+## 3. Before Using Project Data
+
+1. **Start in a throwaway checkout with synthetic data.** Verify active instructions include the repo's exact fast check command. Avoid `--force` when onboarding existing repos.
+2. **Verify independent review isolation.** Start a brand-new session with tools disabled where supported (note: read-only modes may still read workspace files). Confirm `/cold-audit` returns `INCOMPLETE` on a deliberately incomplete packet.
+3. **Verify real security boundaries.** Ignore files, local virtual environments, and markdown prompts do **not** enforce security boundaries—enforce access via OS/outside-repo paths, sandbox settings, and read-only warehouse roles.
+4. **Defer vendor-specific hooks during multi-client evaluation.** Keep hard guardrails in vendor-proof layers (`ds_utils.testing`, `ds_utils.io`, and GitHub Actions `ds-guardrails.yml`) until a single primary client is chosen.

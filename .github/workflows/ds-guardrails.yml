@@ -178,7 +178,9 @@ jobs:
 
           if hits:
               print("::warning::Test/contract tamper signals detected in PR diff (require explicit reviewer sign-off):")
-              print(f"{len(hits)} matched changes. Review the diff locally.")
+              print(f"{len(hits)} matched change(s):")
+              for h in hits[:20]:
+                  print(f"  - {h}")
           else:
               print("No matches in selected paths. Owner review is configured separately.")
           PY
