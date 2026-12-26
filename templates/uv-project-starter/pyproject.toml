@@ -1,0 +1,33 @@
+[project]
+name = "ds-ml-project"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    # Uncomment and pin your internal ds-utils repo tag below:
+    # "ds-utils[redshift,ml]",
+    "pandera>=0.22",
+]
+
+[dependency-groups]
+dev = [
+    # "ds-utils[testing]",
+    "poethepoet>=0.32",
+    "pytest>=8.3",
+    "ruff>=0.9",
+]
+
+# Always pin an immutable Git tag or 40-char commit SHA — never a floating branch:
+# [tool.uv.sources]
+# ds-utils = { git = "https://github.com/<org>/ds-utils.git", tag = "v1.4.0" }
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint.per-file-ignores]
+"analysis/*.py" = ["E402", "F841", "E501"]
+
+[tool.poe.tasks]
+fmt = "ruff format --check src tests"
+lint = "ruff check src tests analysis"
+test = "pytest -q --tb=short"
+check = ["lint", "test"]   # Fast cross-platform (Windows + Linux) agent verification entrypoint

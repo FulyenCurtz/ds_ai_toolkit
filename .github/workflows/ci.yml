@@ -1,0 +1,31 @@
+name: Toolkit CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile Python scripts
+        run: |
+          python -m py_compile scripts/toolkit_sync.py scripts/ds_context_pack.py scripts/export_redshift_schema.py examples/ml-slice-and-leakage-check/check_invariants.py
+      - name: Run stdlib unit tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Verify offline ML/SQL exercise grader self-test
+        run: python examples/ml-slice-and-leakage-check/check_invariants.py --self-test
+      - name: Check toolkit instruction line cap & flat skills
+        run: |
+          python -c "from pathlib import Path; n = len(Path('.github/copilot-instructions.md').read_text(encoding='utf-8').splitlines()); assert n < 60, f'Too long: {n}'; print(f'copilot-instructions.md: {n}/60 lines')"
+          python -c "from pathlib import Path; skills = list(Path('.github/skills').rglob('SKILL.md')); assert all(len(p.relative_to('.github/skills').parts) == 2 for p in skills), f'Nested skills found: {skills}'; print(f'Flat skills OK: {len(skills)}')"

@@ -1,0 +1,31 @@
+# Drop into `<project-repo>/.github/workflows/ci.yml`
+# Update `<org>/ds_ai_toolkit` and tag `@v1` to match your internal GitHub organization.
+name: DS Project CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  ds-guardrails:
+    uses: <org>/ds_ai_toolkit/.github/workflows/ds-guardrails.yml@v1
+    with:
+      max_instruction_lines: 60
+      max_file_kb: 500
+      ban_notebooks: true
+      check_tamper_watch: true
+
+  fast-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dev dependencies (pip example — swap for `uv sync` on uv repos)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run fast synthetic invariants & unit tests
+        run: pytest -q --tb=short tests/

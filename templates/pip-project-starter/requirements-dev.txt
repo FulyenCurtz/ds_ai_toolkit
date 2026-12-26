@@ -1,0 +1,6 @@
+# Starter dev dependencies for existing pip / requirements.txt ML repos (~98% of repos today).
+# Pin your team's immutable ds-utils Git tag (never float @main):
+# ds-utils[testing] @ git+https://github.com/<org>/ds-utils.git@v1.4.0
+
+pytest>=8.0
+ruff>=0.9

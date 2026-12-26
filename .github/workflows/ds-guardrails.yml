@@ -1,0 +1,149 @@
+name: DS AI Guardrails (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      max_instruction_lines:
+        description: "Strict line limit for .github/copilot-instructions.md"
+        required: false
+        type: number
+        default: 60
+      max_file_kb:
+        description: "Maximum allowed committed file size in KB"
+        required: false
+        type: number
+        default: 500
+      ban_notebooks:
+        description: "Fail CI if any *.ipynb file is committed"
+        required: false
+        type: boolean
+        default: true
+      check_tamper_watch:
+        description: "Flag weakened assertions/skips in test or contract diffs on PRs"
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  guardrails:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: DLP, File-Size & Notebook Hygiene Check
+        env:
+          MAX_FILE_KB: ${{ inputs.max_file_kb }}
+          BAN_NOTEBOOKS: ${{ inputs.ban_notebooks }}
+        run: |
+          python - <<'PY'
+          import os, subprocess, sys
+          from pathlib import Path
+
+          max_bytes = int(os.environ["MAX_FILE_KB"]) * 1024
+          ban_nb = os.environ["BAN_NOTEBOOKS"].lower() == "true"
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+
+          banned_exts = {".csv", ".parquet", ".pkl", ".pickle", ".db", ".sqlite", ".sqlite3"}
+          if ban_nb:
+              banned_exts.add(".ipynb")
+
+          errors = []
+          for rel in tracked:
+              p = Path(rel)
+              if not p.is_file():
+                  continue
+              name_low = p.name.lower()
+              if name_low == ".env" or name_low.startswith(".env."):
+                  errors.append(f"Banned env file tracked in Git: {rel}")
+              if p.suffix.lower() in banned_exts:
+                  errors.append(f"Banned data/notebook artifact tracked in Git: {rel}")
+              size = p.stat().st_size
+              if size > max_bytes:
+                  errors.append(f"File exceeds {max_bytes // 1024} KB limit ({size // 1024} KB): {rel}")
+
+          if errors:
+              print("DLP / HYGIENE GUARDRAIL FAILED:", file=sys.stderr)
+              for e in errors:
+                  print(f"  - {e}", file=sys.stderr)
+              sys.exit(1)
+          print(f"DLP & hygiene check PASS ({len(tracked)} tracked files scanned).")
+          PY
+
+      - name: Context-Bloat & Flat-Skills Sentinel
+        env:
+          MAX_LINES: ${{ inputs.max_instruction_lines }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+
+          max_lines = int(os.environ["MAX_LINES"])
+          errors = []
+          inst = Path(".github/copilot-instructions.md")
+          if inst.is_file():
+              lines = len(inst.read_text(encoding="utf-8-sig").splitlines())
+              if lines >= max_lines:
+                  errors.append(f".github/copilot-instructions.md has {lines} lines (must be < {max_lines}).")
+              for dup in ("AGENTS.md", "CLAUDE.md"):
+                  if Path(dup).is_file():
+                      errors.append(f"Duplicate always-on instruction file '{dup}' alongside .github/copilot-instructions.md.")
+          skills_root = Path(".github/skills")
+          if skills_root.is_dir():
+              for skill_md in skills_root.rglob("SKILL.md"):
+                  rel = skill_md.relative_to(skills_root)
+                  if len(rel.parts) != 2:
+                      errors.append(f"Nested skill path (silently ignored by Copilot CLI): .github/skills/{rel}")
+
+          if errors:
+              print("CONTEXT / SKILL GUARDRAIL FAILED:", file=sys.stderr)
+              for e in errors:
+                  print(f"  - {e}", file=sys.stderr)
+              sys.exit(1)
+          print("Context-bloat & flat-skills sentinel PASS.")
+          PY
+
+      - name: PR Test & Contract Tamper Watch (Advisory / Gate)
+        if: github.event_name == 'pull_request' && inputs.check_tamper_watch
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python - <<'PY'
+          import os, re, subprocess, sys
+
+          base = os.environ["BASE_SHA"]
+          head = os.environ["HEAD_SHA"]
+          diff = subprocess.check_output(
+              ["git", "diff", "--unified=0", f"{base}...{head}", "--", "tests/", "contracts/", "schemas/"],
+              text=True,
+              errors="replace",
+          )
+          removed_pat = re.compile(r"(assert\b|assert_no_future_leakage|assert_fit_isolation|assert_join_conserves|assert_slice|threshold|atol\b|rtol\b|tolerance)", re.I)
+          added_pat = re.compile(r"(pytest\.mark\.skip|pytest\.mark\.xfail|unittest\.skip|@skip\b|severity\s*:\s*['\"]?warn\b|if\s+False\s*:)", re.I)
+
+          hits = []
+          cur_file = ""
+          for line in diff.splitlines():
+              if line.startswith("diff --git "):
+                  parts = line.split(" b/", 1)
+                  cur_file = parts[1] if len(parts) == 2 else line
+              elif line.startswith("-") and not line.startswith("---"):
+                  if removed_pat.search(line[1:]):
+                      hits.append(f"REMOVED/EDITED in {cur_file}: {line[1:].strip()[:120]}")
+              elif line.startswith("+") and not line.startswith("+++"):
+                  if added_pat.search(line[1:]):
+                      hits.append(f"ADDED BYPASS in {cur_file}: {line[1:].strip()[:120]}")
+
+          if hits:
+              print("::warning::Test/contract tamper signals detected in PR diff (require explicit reviewer sign-off):")
+              for h in hits[:20]:
+                  print(f"  - {h}")
+          else:
+              print("PR test/contract tamper watch CLEAN.")
+          PY
