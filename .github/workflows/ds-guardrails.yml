@@ -144,7 +144,7 @@ jobs:
           print("Context-bloat, cross-agent conflict & flat-skills sentinel PASS.")
           PY
 
-      - name: PR Test & Contract Tamper Watch (Advisory / Gate)
+      - name: PR test and contract changes (advisory)
         if: github.event_name == 'pull_request' && inputs.check_tamper_watch
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -156,7 +156,7 @@ jobs:
           base = os.environ["BASE_SHA"]
           head = os.environ["HEAD_SHA"]
           diff = subprocess.check_output(
-              ["git", "diff", "--unified=0", f"{base}...{head}", "--", "tests/", "contracts/", "schemas/"],
+              ["git", "diff", "--unified=0", f"{base}...{head}", "--", "tests/", "contracts/", "contracts.py", "schemas/", "config/", "configs/", ".github/workflows/"],
               text=True,
               errors="replace",
           )
@@ -178,8 +178,7 @@ jobs:
 
           if hits:
               print("::warning::Test/contract tamper signals detected in PR diff (require explicit reviewer sign-off):")
-              for h in hits[:20]:
-                  print(f"  - {h}")
+              print(f"{len(hits)} matched changes. Review the diff locally.")
           else:
-              print("PR test/contract tamper watch CLEAN.")
+              print("No matches in selected paths. Owner review is configured separately.")
           PY

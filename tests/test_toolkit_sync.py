@@ -209,6 +209,17 @@ class ToolkitSyncTests(unittest.TestCase):
         self.assertEqual(res_force.returncode, 0, res_force.stderr + res_force.stdout)
         self.assertFalse(inst.exists())
 
+    def test_cleanup_keeps_unowned_files_even_on_purge(self):
+        args = ["--target-repo", str(self.tmpdir)]
+        self.assertEqual(_run([sys.executable, str(SYNC_SCRIPT), "install", *args], ROOT).returncode, 0)
+        for rel in ("out/notes.md", "scratch.md"):
+            (self.tmpdir / ".ds-toolkit" / rel).write_text("user content")
+        result = _run([sys.executable, str(SYNC_SCRIPT), "uninstall", *args, "--purge-notes", "--force"], ROOT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for rel in ("out/notes.md", "scratch.md"):
+            self.assertEqual((self.tmpdir / ".ds-toolkit" / rel).read_text(), "user content")
+        self.assertEqual(_run(["git", "status", "--porcelain"], self.tmpdir).stdout, "")
+
     def test_tracked_mode_install_and_verify(self) -> None:
         res = _run(
             [
@@ -227,6 +238,20 @@ class ToolkitSyncTests(unittest.TestCase):
         self.assertTrue((self.tmpdir / "AGENTS.md").is_file())
         rc_ign = _run(["git", "check-ignore", "-q", "AGENTS.md"], self.tmpdir).returncode
         self.assertNotEqual(rc_ign, 0)
+        _run(["git", "add", "."], self.tmpdir)
+        _run(["git", "commit", "-m", "shared toolkit"], self.tmpdir)
+        clone = self.tmpdir / "fresh"
+        result = _run(["git", "clone", "--quiet", str(self.tmpdir), str(clone)], ROOT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        helper = clone / ".ds-toolkit/ds_context_pack.py"
+        self.assertFalse(helper.exists())
+        for command in ("bootstrap", "bootstrap", "verify", "uninstall"):
+            result = _run([sys.executable, str(SYNC_SCRIPT), command, "--target-repo", str(clone)], ROOT)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(helper.is_file(), command != "uninstall")
+            self.assertEqual(_run(["git", "status", "--porcelain"], clone).stdout, "")
+        self.assertIn("allow_implicit_invocation: false",
+                      (clone / ".agents/skills/cold-audit/agents/openai.yaml").read_text())
 
 
 if __name__ == "__main__":

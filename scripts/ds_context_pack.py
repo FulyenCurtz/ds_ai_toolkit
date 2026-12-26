@@ -304,7 +304,7 @@ def run_git(repo: Path, args: Sequence[str]) -> Tuple[int, str, str]:
 
 
 def is_excluded_path(rel_path: str) -> bool:
-    norm = rel_path.replace("\\", "/").lstrip("./")
+    norm = rel_path.replace("\\", "/").removeprefix("./")
     parts = [p for p in norm.split("/") if p]
     if not parts:
         return True
@@ -333,7 +333,7 @@ def is_excluded_path(rel_path: str) -> bool:
 
 
 def is_test_or_contract_path(rel_path: str) -> bool:
-    norm = rel_path.replace("\\", "/").lstrip("./").lower()
+    norm = rel_path.replace("\\", "/").removeprefix("./").lower()
     parts = [p for p in norm.split("/") if p]
     if not parts:
         return False
@@ -391,20 +391,20 @@ def split_unified_diff_by_file(diff_text: str) -> List[Tuple[str, str]]:
 
 def build_untracked_diff_chunks(repo: Path, existing_paths: set) -> Tuple[List[Tuple[str, str]], List[str]]:
     """Synthesize unified diffs for untracked allowlisted files; track excluded untracked paths separately."""
-    rc, out, _ = run_git(repo, ["ls-files", "--others", "--exclude-standard"])
-    if rc != 0 or not out.strip():
-        return [], []
+    rc, out, _ = run_git(repo, ["ls-files", "-z", "--others", "--exclude-standard"])
+    if rc != 0:
+        raise RuntimeError("Could not enumerate untracked paths")
     chunks: List[Tuple[str, str]] = []
     skipped_untracked: List[str] = []
-    for rel in out.splitlines():
-        rel = rel.strip()
+    for rel in out.split("\0"):
         if not rel or rel in existing_paths:
             continue
         if is_excluded_path(rel):
             skipped_untracked.append(rel)
             continue
         fp = repo / rel
-        if not fp.is_file():
+        if not fp.is_file() or fp.is_symlink() or repo not in fp.resolve().parents:
+            skipped_untracked.append(rel)
             continue
         raw = fp.read_text(encoding="utf-8", errors="replace")
         lines = raw.splitlines()
@@ -480,7 +480,7 @@ def build_packet(args: argparse.Namespace) -> Tuple[str, int, Dict[str, int], Li
     branch = branch_out.strip() or "DETACHED"
     _, head_out, _ = run_git(repo, ["rev-parse", "--short", "HEAD"])
     head_sha = head_out.strip() or "UNBORN"
-    _, status_out, _ = run_git(repo, ["status", "--short"])
+    status_rc, status_out, _ = run_git(repo, ["status", "--short"])
     dirty_lines = [ln for ln in status_out.splitlines() if ln.strip()]
     base_ref, base_note = resolve_base_ref(repo, args.base)
 
@@ -496,13 +496,21 @@ def build_packet(args: argparse.Namespace) -> Tuple[str, int, Dict[str, int], Li
         else f"{base_ref}..HEAD"
     )
     if args.include_working_tree:
-        diff_rc, raw_diff, diff_err = run_git(repo, ["diff", "--unified=3", base_ref])
+        diff_rc, raw_diff, _ = run_git(repo, ["diff", "--unified=3", base_ref])
     else:
-        diff_rc, raw_diff, diff_err = run_git(repo, ["diff", "--unified=3", diff_range])
+        diff_rc, raw_diff, _ = run_git(repo, ["diff", "--unified=3", diff_range])
 
     incomplete_reasons: List[str] = []
+    if status_rc != 0:
+        incomplete_reasons.append("git status failed")
+    if base_ref != args.base:
+        incomplete_reasons.append("requested base unavailable, verify fallback")
     if diff_rc != 0:
-        incomplete_reasons.append(f"git diff failed (exit {diff_rc}: {diff_err.strip()[:80]})")
+        incomplete_reasons.append(f"git diff failed (exit {diff_rc})")
+    if intent_text.startswith("[NOT PROVIDED"):
+        incomplete_reasons.append("missing stakeholder intent")
+    if not (args.invariants or "").strip():
+        incomplete_reasons.append("missing invariants")
 
     all_chunks = split_unified_diff_by_file(raw_diff) if diff_rc == 0 else []
     skipped_untracked: List[str] = []
@@ -523,6 +531,10 @@ def build_packet(args: argparse.Namespace) -> Tuple[str, int, Dict[str, int], Li
         incomplete_reasons.append(
             f"working tree dirty ({len(dirty_lines)} uncommitted path(s) omitted; commit or pass --include-working-tree)"
         )
+    if skipped_paths:
+        incomplete_reasons.append(f"{len(skipped_paths)} excluded path(s) require separate review")
+    if any("\nBinary files " in chunk for _, chunk in included_chunks):
+        incomplete_reasons.append("binary changes require separate review")
     if any(Path(p).suffix.lower() == ".ipynb" for p in skipped_paths):
         incomplete_reasons.append(
             "excluded .ipynb file(s) present (policy: use plain .py scripts in analysis/)"
@@ -588,11 +600,10 @@ def build_packet(args: argparse.Namespace) -> Tuple[str, int, Dict[str, int], Li
             )
 
         sections: List[str] = []
-        if skill_clean:
-            sections.append(skill_clean)
         sections.extend(
             [
                 "\n".join(meta_lines),
+                *([skill_clean] if skill_clean else []),
                 f"## Stakeholder Intent\n{intent_clean}",
                 f"## Hard Invariants\n{invariants_clean}",
             ]
@@ -699,8 +710,11 @@ def build_packet(args: argparse.Namespace) -> Tuple[str, int, Dict[str, int], Li
         packet, _ = redact_text("\n\n---\n\n".join(final_parts) + "\n")
 
     packet, was_clamped = clamp_to_token_budget(packet, args.max_tokens)
-    if was_clamped and "hard-clamped" not in " ".join(incomplete_reasons):
+    if was_clamped:
         incomplete_reasons.append("packet hard-clamped to --max-tokens")
+        final_parts[0] = _render_header(incomplete_reasons, total_counts)
+        packet, _ = redact_text("\n\n---\n\n".join(final_parts) + "\n")
+        packet, _ = clamp_to_token_budget(packet, args.max_tokens)
 
     return packet, est_tokens(packet), total_counts, secret_files, incomplete_reasons
 
@@ -727,7 +741,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--with-skill",
         default="",
-        help="Optional Agent Skill name (e.g., cold-audit) prepended sans YAML frontmatter for 1-paste fallback",
+        help="Optional Agent Skill name (e.g., cold-audit) embedded without YAML frontmatter for 1-paste fallback",
     )
     parser.add_argument(
         "--copy",

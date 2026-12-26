@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cross-platform stdlib Python CLI for installing, verifying, and safely removing
 `ds_ai_toolkit` inside a target Git repository across PyCharm, VS Code, GitHub Copilot,
-OpenAI Codex, and Anthropic Claude Code — with zero instruction or skill double-loading.
+OpenAI Codex, and Anthropic Claude Code with local conflict checks.
 
 Canonical cross-tool layout:
   - Always-on instructions: root `AGENTS.md` (<60 lines; native in Copilot, Codex, and
@@ -14,6 +14,7 @@ Canonical cross-tool layout:
 
 Modes:
   --mode overlay  (default) Hides ONLY kit-owned paths in `.git/info/exclude` (UTF-8 no-BOM).
+  bootstrap       Installs the ignored audit helper on a fresh standardized clone.
   --mode tracked  Installs `AGENTS.md` and skills directly for teams committing shared config.
 
 Safety guarantees:
@@ -121,6 +122,9 @@ def get_managed_files(
     ]
     for skill in DAILY_SKILLS:
         files.append((f".agents/skills/{skill}/SKILL.md", f"{skills_dir}/{skill}/SKILL.md", False))
+        if skills_dir == ".agents/skills":
+            policy = f"{skills_dir}/{skill}/agents/openai.yaml"
+            files.append((policy, policy, False))
     files.append(("scripts/ds_context_pack.py", ".ds-toolkit/ds_context_pack.py", False))
     if mode == "overlay":
         files.append(("templates/NEGATIVE_KNOWLEDGE.md", NEG_KNOWLEDGE_REL, True))
@@ -337,6 +341,10 @@ def run_verify(repo: Path, mode: Optional[str] = None, skills_dir: Optional[str]
             print(f"WARNING: NOT ignored by git: {probe}", file=sys.stderr)
             errors += 1
 
+    if not (repo / ".ds-toolkit/ds_context_pack.py").is_file():
+        print("WARNING: missing local audit helper. Run bootstrap on a fresh tracked clone.", file=sys.stderr)
+        errors += 1
+
     inst_path = repo / INSTRUCTIONS_REL
     if not inst_path.is_file():
         print(f"WARNING: missing canonical {INSTRUCTIONS_REL}", file=sys.stderr)
@@ -381,6 +389,11 @@ def run_verify(repo: Path, mode: Optional[str] = None, skills_dir: Optional[str]
         if not skill_file.is_file():
             print(f"WARNING: missing {eff_skills_dir}/{skill}/SKILL.md", file=sys.stderr)
             errors += 1
+        if eff_skills_dir == ".agents/skills":
+            policy = skill_file.parent / "agents/openai.yaml"
+            if not policy.is_file() or "allow_implicit_invocation: false" not in policy.read_text(encoding="utf-8"):
+                print(f"WARNING: missing manual Codex policy for {skill}", file=sys.stderr)
+                errors += 1
     for sdir in ALL_SKILL_DIRS:
         root = repo / sdir
         if root.is_dir():
@@ -446,9 +459,30 @@ def run_verify(repo: Path, mode: Optional[str] = None, skills_dir: Optional[str]
 
     print(
         f"Verification PASS (mode={eff_mode}, instructions={INSTRUCTIONS_REL}, "
-        f"skills={eff_skills_dir} [{len(DAILY_SKILLS)} flat skills], zero double-load conflicts)."
+        f"skills={eff_skills_dir} [{len(DAILY_SKILLS)} flat skills], no local file conflicts)."
     )
     return 0
+
+
+def cmd_bootstrap(args: argparse.Namespace) -> int:
+    """Install only the ignored helper on a clone with committed instructions and skills."""
+    repo, _ = resolve_git_repo_and_exclude(args.target_repo)
+    roots = [
+        root for root in ALL_SKILL_DIRS
+        if all(is_git_tracked(repo, f"{root}/{name}/SKILL.md") for name in DAILY_SKILLS)
+    ]
+    if len(roots) != 1 or not is_git_tracked(repo, INSTRUCTIONS_REL):
+        print("REFUSED: bootstrap requires tracked AGENTS.md and one complete tracked skill set.", file=sys.stderr)
+        return 2
+    if is_git_tracked(repo, ".ds-toolkit"):
+        print("REFUSED: .ds-toolkit must be local only.", file=sys.stderr)
+        return 2
+    args.skills_dir = roots[0]
+    args.mode = "tracked"
+    args.claude_bridge = False
+    args.force = False
+    args.verify = True
+    return cmd_install(args)
 
 
 def cmd_install(args: argparse.Namespace) -> int:
@@ -464,6 +498,8 @@ def cmd_install(args: argparse.Namespace) -> int:
     claude_bridge = bool(args.claude_bridge)
 
     managed_files = get_managed_files(mode, skills_dir)
+    if args.subcommand == "bootstrap":
+        managed_files = [item for item in managed_files if item[1] == ".ds-toolkit/ds_context_pack.py"]
     exclude_entries = get_exclude_entries(mode, skills_dir, claude_bridge)
 
     manifest = load_manifest(repo)
@@ -570,12 +606,21 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     removed: List[str] = []
     preserved: List[str] = []
 
+    allowed = {dst for _, dst, _ in get_managed_files("overlay", skills_dir)}
+    allowed.add(CLAUDE_BRIDGE_REL)
+    if skills_dir not in ALL_SKILL_DIRS or not set(owned).issubset(allowed):
+        raise ValueError("Unexpected manifest paths. Review the local installation before uninstall.")
+    for rel in owned:
+        path = repo / rel
+        if path.is_symlink() or repo not in path.resolve().parents:
+            raise ValueError("Refusing to uninstall through a linked path.")
     for dst_rel, recorded_sha in list(owned.items()):
         dst_path = repo / dst_rel
         if not dst_path.is_file():
             owned.pop(dst_rel, None)
             continue
-        if mode == "overlay" and is_git_tracked(repo, dst_rel):
+        if is_git_tracked(repo, dst_rel):
+            owned.pop(dst_rel, None)
             preserved.append(f"{dst_rel} (now git-tracked)")
             continue
         if dst_rel == NEG_KNOWLEDGE_REL and not args.purge_notes:
@@ -590,23 +635,17 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         removed.append(dst_rel)
 
     out_dir = repo / ".ds-toolkit" / "out"
-    if out_dir.is_dir():
-        shutil.rmtree(out_dir)
+    # Output files have no ownership hashes. Preserve them, even on --force.
+    if out_dir.is_dir() and not out_dir.is_symlink() and not any(out_dir.iterdir()):
+        out_dir.rmdir()
 
     tk_dir = repo / ".ds-toolkit"
-    notes_present = (repo / NEG_KNOWLEDGE_REL).is_file()
-    if args.purge_notes and not any(k.startswith(".ds-toolkit/") for k in owned):
-        if tk_dir.is_dir():
-            shutil.rmtree(tk_dir)
-        notes_present = False
+    if owned:
+        save_manifest(repo, manifest)
     else:
-        if owned or notes_present:
-            save_manifest(repo, manifest)
-        else:
-            if manifest_path.is_file():
-                manifest_path.unlink()
-            if tk_dir.is_dir() and not any(tk_dir.iterdir()):
-                tk_dir.rmdir()
+        manifest_path.unlink()
+        if tk_dir.is_dir() and not any(tk_dir.iterdir()):
+            tk_dir.rmdir()
 
     retained_entries: List[str] = []
     if tk_dir.is_dir() and not is_git_tracked(repo, ".ds-toolkit"):
@@ -625,6 +664,10 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     skills_root = repo / skills_dir
     for skill in DAILY_SKILLS:
         sdir = skills_root / skill
+        policy_dir = sdir / "agents"
+        if (policy_dir.is_dir() and not policy_dir.is_symlink()
+                and repo in policy_dir.resolve().parents and not any(policy_dir.iterdir())):
+            policy_dir.rmdir()
         if sdir.is_dir() and not any(sdir.iterdir()):
             sdir.rmdir()
     if skills_root.is_dir() and not any(skills_root.iterdir()):
@@ -677,7 +720,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Overwrite existing unmanaged, conflicting, or locally modified files",
     )
 
-    p_ver = sub.add_parser("verify", help="Verify installed toolkit & zero double-load conflicts")
+    p_boot = sub.add_parser("bootstrap", help="Install and verify the local packager on a fresh tracked clone")
+    p_boot.add_argument("--target-repo", required=True, help="Root of a project with committed toolkit config")
+
+    p_ver = sub.add_parser("verify", help="Verify installed toolkit & no local file conflicts")
     p_ver.add_argument("--target-repo", required=True, help="Path to target work Git repository")
     p_ver.add_argument("--mode", choices=("overlay", "tracked"), default="", help="Override detected mode")
     p_ver.add_argument("--skills-dir", default="", help="Override detected skills directory")
@@ -701,6 +747,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     try:
+        if args.subcommand == "bootstrap":
+            return cmd_bootstrap(args)
         if args.subcommand == "install":
             return cmd_install(args)
         if args.subcommand == "verify":

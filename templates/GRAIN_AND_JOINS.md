@@ -7,10 +7,10 @@
 
 ## Core Project Tables (Replace With Your 5–15 Active Tables)
 
-| Table | Verified Grain | Owner | Safe Join Keys | Sort / Partition Filter (Required) | Invalidation / Review Trigger |
+| Table | Verified Grain | Owner | Join target, keys and expected cardinality | Sort / Partition Filter (Required) | Invalidation / Review Trigger |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `analytics.fact_orders` | 1 row per `(order_id, line_item_id)` | Data Eng | `customer_id`, `sku_id`, `order_date` | `order_date >= ...` | Any schema change on `order_status` or refund restatement logic |
-| `analytics.snap_customer_features` | 1 row per `(customer_id, as_of_date)` | DS / Eng | `(customer_id, as_of_date)` | `as_of_date BETWEEN ...` | Backfill pipeline migration |
+| `analytics.fact_orders` | 1 row per `(order_id, line_item_id)` | Data Eng | Many order lines to one customer snapshot on (customer_id, order_date = as_of_date), after validating snapshot uniqueness | `order_date >= ...` | Any schema change on `order_status` or refund restatement logic |
+| `analytics.snap_customer_features` | 1 row per `(customer_id, as_of_date)` | DS / Eng | One row per (customer_id, as_of_date) after availability filtering | `as_of_date BETWEEN ...` | Backfill pipeline migration |
 
 ## Forbidden / High-Risk Joins (Silent Fan-Out Traps)
 - `[EXAMPLE]` Never join `fact_orders` directly to `fact_shipments` on `order_id` alone (1:N split shipments fan out order revenue)—aggregate shipments to `order_id` grain first.

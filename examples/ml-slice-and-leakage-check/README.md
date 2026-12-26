@@ -18,6 +18,12 @@ Two realistic corporate ML defects that look clean at a glance and fail silently
 
 ---
 
+## Compare against an incumbent
+
+Run `python examples/ml-slice-and-leakage-check/compare_forecasts.py`. The expected decision is FAIL. Global WAPE improves from 15% to 13%, but the slow segment goes from 12% to 29%. Although the segment still meets the 30% ceiling, it exceeds the example's allowed two-percentage-point increase.
+
+Use the same keys, segment assignments, cutoff and forecast horizon for both models. Missing keys or insufficient observations block approval. A zero denominator makes [WAPE undefined](https://robjhyndman.com/hyndsight/wape.html). The standalone comparison reports absolute error units for those groups. The starter exercise uses explicit zero/infinity sentinels to teach the edge case. These limits and the tiny sample sizes are for demonstration.
+
 ## Run It Yourself (5 Minutes)
 
 1. Verify the grader itself is sound (accepts reference solutions and rejects defective variants):
@@ -35,4 +41,4 @@ Two realistic corporate ML defects that look clean at a glance and fail silently
    - Notice how perturbing `val_values` mechanically detects fit leakage without trusting an LLM to "eyeball" the code.
    - Notice how slice gating prevents an aggregate metric from masking slow-mover or regional segment collapse.
 
-> **Production lesson:** The reference grader is visible here for teaching. In real project repos, keep the reusable assertion engine read-only inside `ds_utils.testing` and protect `tests/invariants/` via `CODEOWNERS` + CI.
+> **Production lesson:** The reference grader is visible here for teaching. In real project repos, run the approved checks in clean CI and require owner review for changes to the evaluation contract.
