@@ -126,6 +126,85 @@ class ContextPackTests(unittest.TestCase):
         self.assertIn("`.yaml` (1)", text)
         self.assertNotIn("priority_slices", text)
 
+    def _feature_packet(self, *options: str) -> str:
+        out = self.tmpdir / ".ds-toolkit/out/audit_packet.md"
+        (self.tmpdir / ".git/info/exclude").write_text(".ds-toolkit/\n")
+        res = _run(
+            [sys.executable, str(PACK_SCRIPT), "--repo", str(self.tmpdir),
+             "--intent", "scale features", "--invariants", "one row per key",
+             "--eval-note", "synthetic check passed", *options],
+            ROOT,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return out.read_text(encoding="utf-8")
+
+    def test_grain_contract_cannot_be_silently_omitted(self) -> None:
+        contract = self.tmpdir / "schemas/GRAIN_AND_JOINS.md"
+        contract.parent.mkdir()
+        contract.write_text("private grain definition\n")
+        (self.tmpdir / "src/features.py").write_text("factor = 2\n")
+
+        def check_omission(*options):
+            packet = self._feature_packet(*options)
+            self.assertIn("**Audit Completeness:** `INCOMPLETE", packet)
+            self.assertIn("excluded path(s) require separate review", packet)
+            self.assertIn("factor = 2", packet)
+            self.assertNotIn("GRAIN_AND_JOINS", packet)
+            self.assertNotIn("private grain", packet)
+
+        check_omission("--include-working-tree")
+        _run(["git", "add", "."], self.tmpdir)
+        _run(["git", "commit", "-m", "add feature and grain contract"], self.tmpdir)
+        check_omission()
+        _run(["git", "branch", "with-grain"], self.tmpdir)
+        (self.tmpdir / "src/features.py").write_text("factor = 2\nscale = factor\n")
+        contract.write_text("private grain changed\n")
+        check_omission("--base", "with-grain", "--include-working-tree")
+        contract.write_text("private grain definition\n")
+        _run(["git", "mv", "schemas/GRAIN_AND_JOINS.md", "notes.md"], self.tmpdir)
+        _run(["git", "commit", "-am", "move contract and update feature"], self.tmpdir)
+        check_omission("--base", "with-grain")
+
+    def test_context_width_is_opt_in_and_budgeted(self) -> None:
+        feature = self.tmpdir / "src/features.py"
+        baseline = "# train only\n" + "# feature preparation\n" * 5 + "factor = 1\n"
+        feature.write_text(baseline)
+        _run(["git", "commit", "-am", "prepare baseline"], self.tmpdir)
+        _run(["git", "branch", "prepared"], self.tmpdir)
+        feature.write_text(baseline.replace("factor = 1", "factor = 2"))
+        for scope in [("--include-working-tree",), ()]:
+            if not scope:
+                _run(["git", "commit", "-am", "scale features"], self.tmpdir)
+            args = ("--base", "prepared", *scope)
+            narrow = self._feature_packet(*args)
+            self.assertIn("@@ -4,4 +4,4 @@", narrow)
+            self.assertNotIn("# train only", narrow)
+            wide = self._feature_packet(*args, "--context-lines", "8")
+            self.assertIn("# train only", wide)
+            self.assertIn("**Audit Completeness:** `COMPLETE`", wide)
+            clipped = self._feature_packet(*args, "--context-lines", "8", "--max-tokens", "200")
+            self.assertIn("**Audit Completeness:** `INCOMPLETE", clipped)
+            self.assertLessEqual(len(clipped.encode("utf-8")), 600)
+
+    def test_secret_in_extra_context_blocks_output(self) -> None:
+        feature = self.tmpdir / "src/features.py"
+        baseline = 'api_key = "synthetic-value-1234"\n' + "# preparation\n" * 5 + "factor = 1\n"
+        feature.write_text(baseline)
+        _run(["git", "commit", "-am", "synthetic baseline"], self.tmpdir)
+        feature.write_text(baseline.replace("factor = 1", "factor = 2"))
+        res = _run(
+            [sys.executable, str(PACK_SCRIPT), "--base", "HEAD", "--include-working-tree",
+             "--context-lines", "8"], self.tmpdir,
+        )
+        self.assertEqual(res.returncode, 3, res.stderr)
+        self.assertFalse((self.tmpdir / ".ds-toolkit/out/audit_packet.md").exists())
+
+    def test_negative_context_width_is_rejected(self) -> None:
+        res = _run([sys.executable, str(PACK_SCRIPT), "--context-lines", "-1"], self.tmpdir)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("--context-lines", res.stderr)
+        self.assertFalse((self.tmpdir / ".ds-toolkit/out/audit_packet.md").exists())
+
     def test_dirty_tree_and_missing_eval_note_mark_incomplete(self) -> None:
         (self.tmpdir / "src" / "features.py").write_text("def feat(x):\n    return x + 1\n", encoding="utf-8")
         _run(["git", "add", "src/features.py"], self.tmpdir)

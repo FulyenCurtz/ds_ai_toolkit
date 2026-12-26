@@ -87,7 +87,7 @@ DENIED_FILENAMES = {
 
 DENIED_STEM_KEYWORDS = ("secret", "credential", "passwd", "password")
 
-# Excluded docs, ignore files, and lockfiles do not require separate code/config audit review.
+# Ordinary docs, ignore files, and lockfiles do not require separate code/config audit review.
 # Any OTHER excluded path (e.g., config/*.yaml, .csv, .ipynb, .sh, .json, .toml) flags INCOMPLETE.
 BENIGN_EXCLUDED_EXTS = {".md", ".rst"}
 BENIGN_EXCLUDED_FILENAMES = {
@@ -360,8 +360,8 @@ def is_benign_excluded_path(rel_path: str) -> bool:
         return True
     suffix = Path(name_low).suffix
     if suffix in BENIGN_EXCLUDED_EXTS:
-        # Never treat agent instruction/skill markdown changes as benign omissions.
-        if name_low in {"agents.md", "claude.md", "skill.md", "copilot-instructions.md"}:
+        # Data contracts and agent instructions can change the meaning of an otherwise clean patch.
+        if name_low in {"grain_and_joins.md", "agents.md", "claude.md", "skill.md", "copilot-instructions.md"}:
             return False
         return True
     return False
@@ -530,10 +530,9 @@ def build_packet(args: argparse.Namespace) -> Tuple[str, int, Dict[str, int], Li
         if "..." not in base_ref and base_ref != "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
         else f"{base_ref}..HEAD"
     )
-    if args.include_working_tree:
-        diff_rc, raw_diff, _ = run_git(repo, ["diff", "--unified=3", base_ref])
-    else:
-        diff_rc, raw_diff, _ = run_git(repo, ["diff", "--unified=3", diff_range])
+    # Classify both sides of a move independently, including a contract renamed to ordinary Markdown.
+    diff_target = base_ref if args.include_working_tree else diff_range
+    diff_rc, raw_diff, _ = run_git(repo, ["diff", "--no-renames", f"--unified={args.context_lines}", diff_target])
 
     incomplete_reasons: List[str] = []
     if status_rc != 0:
@@ -665,7 +664,7 @@ def build_packet(args: argparse.Namespace) -> Tuple[str, int, Dict[str, int], Li
         tamper_lines = ["## Test & Contract Tampering Watch (PRIORITY)"]
         if not test_chunks:
             tamper_lines.append(
-                "- No test/contract files (`tests/`, `contracts/`, `schemas/`, `*test*.py`) modified."
+                "- No test/contract diffs included. Check omissions against the local change list."
             )
         elif tamper_alerts:
             tamper_lines.append("**Potential gate/assertion edits or bypasses detected (inspect closely):**")
@@ -761,6 +760,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument("--repo", default=".", help="Path to target Git repository (default: .)")
     parser.add_argument("--base", default="main", help="Base branch/ref for diff (default: main)")
+    parser.add_argument(
+        "--context-lines", type=int, default=3, metavar="N",
+        help="Lines around each tracked diff hunk (default: 3). Wider context shares the same packet budget.",
+    )
     parser.add_argument("--intent", default="", help="Verbatim Stakeholder Intent string")
     parser.add_argument("--intent-file", default="", help="File containing verbatim Stakeholder Intent")
     parser.add_argument("--invariants", default="", help="Hard invariants (grain, cutoff, slice/OOT rules)")
@@ -805,6 +808,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
+    if args.context_lines < 0:
+        print("error: --context-lines must be >= 0", file=sys.stderr)
+        return 2
     if args.max_tokens < 200:
         print("error: --max-tokens must be >= 200", file=sys.stderr)
         return 2

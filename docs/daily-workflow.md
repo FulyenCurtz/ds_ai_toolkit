@@ -20,7 +20,7 @@
 | :--- | :--- | :--- | :--- |
 | **`/cold-audit`** | Before opening/merging a Medium or High PR | **Brand-new read-only / no-tools session** *(see [client-notes.md](client-notes.md))* | `.ds-toolkit/out/audit_packet.md` (or 1-paste via `ds_context_pack.py --with-skill cold-audit`) |
 | **`/hostile-check`** | Before presenting an EDA insight, segment root-cause, or ROI readout | **Brand-new read-only / no-tools session** *(see [client-notes.md](client-notes.md))* | Headline claim + slice/cohort definitions + aggregate numbers (**zero raw PII**) |
-| **`/rollover`** | Only when a genuinely long thread starts losing focus | **Same session, same mode** *(keeps KV prompt cache warm)* | Optional: current `HEAD` SHA + next concrete subtask |
+| **`/rollover`** | Real handoff or loss of focus | **Same session, same mode** | Current revision, failed approaches, next step and blockers. After three repeats, stop and escalate. Carry the stop across sessions. |
 
 > **Why no separate `/option-0` skill?** Asking *"what's the simplest compliant fix, including doing nothing or deleting code?"* is already built into root `AGENTS.md` §1 so you don't need an extra slash command.
 
@@ -33,6 +33,8 @@
 3. **Run slow jobs outside the agent loop:** If a Redshift query or training run takes more than ~1 minute, run it in your own terminal (or detached to a log file) instead of letting the agent poll in a loop.
 4. **Verify deterministically first:** Run your local invariant & slice tests (`pytest -q tests/invariants/`, or `uv run poe check` on `uv` repos). Let the agent fix implementation bugs; **require human review** before changing any test assertion, metric definition, or slice threshold.
 5. **Run a 1-shot cold audit (Medium/High only):**
+   Keep the original request in `--intent`. State approved scope neutrally, for example “US only for v1. Canada is scheduled separately.” Put testable requirements in `--invariants` and omit the author's defense of the implementation.
+
    ```bash
    python .ds-toolkit/ds_context_pack.py \
      --base main \
@@ -41,7 +43,11 @@
      --eval-note "pytest: 18 passed; target slice WAPE 0.41->0.29, global WAPE 0.14->0.14" \
      --with-skill cold-audit
    ```
-   Review the file locally. Check the omitted-file counts against the local change list and resolve any INCOMPLETE status. Verify the test result against this revision. Paste approved content into a fresh isolated session following [client-notes.md](client-notes.md). Verify each significant finding with a concrete case.
+   Review the file locally. Compare omissions with the actual changes and verify test results against this revision. A changed `GRAIN_AND_JOINS.md` requires separate review and keeps the packet `INCOMPLETE`. Moves count as a deletion and an addition. Ordinary Markdown can still be omitted. Never treat an incomplete packet as approval.
+
+   If a specific check depends on nearby code, try `--context-lines 8` instead of the default 3. The 4,000 estimated-token budget still applies. Recheck truncation and sensitive content. Wider context cannot supply an unchanged file or guarantee a complete SQL query.
+
+   Paste approved content into a fresh isolated session following [client-notes.md](client-notes.md). Verify each significant finding with a concrete case. `Findings: None` is valid even when evidence is missing. Check the verdict separately.
 6. **Graduate newly discovered traps:** If you uncovered a permanent warehouse or market quirk (e.g., Japan timezone offset, stockout censoring flag, Canada currency conversion), add 1 bullet to `NEGATIVE_KNOWLEDGE.md`—and promote verified permanent traps into shared team docs or tests.
 
 ---
