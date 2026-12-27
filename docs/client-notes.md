@@ -34,6 +34,15 @@
 ## 3. Before Using Project Data
 
 1. **Start in a throwaway checkout with synthetic data.** Verify active instructions include the repo's exact fast check command. Avoid `--force` when onboarding existing repos.
-2. **Verify independent review isolation.** Start a brand-new session with tools disabled where supported (note: read-only modes may still read workspace files). Confirm `/cold-audit` returns `INCOMPLETE` on a deliberately incomplete packet.
+2. **Verify independent review isolation.** Follow the memory checks below. In separate fresh sessions try a complete, known-good synthetic packet and a deliberately incomplete one. The first should allow `Findings: None`. The second must return `INCOMPLETE` even with no findings. Inspect the effective settings and supplied context as well as the responses.
 3. **Verify real security boundaries.** Ignore files, local virtual environments, and markdown prompts do **not** enforce security boundaries—enforce access via OS/outside-repo paths, sandbox settings, and read-only warehouse roles.
 4. **Defer vendor-specific hooks during multi-client evaluation.** Keep hard guardrails in vendor-proof layers (`ds_utils.testing`, `ds_utils.io`, and GitHub Actions `ds-guardrails.yml`) until a single primary client is chosen.
+
+### Memory and independent reviews
+
+Start the trial with optional persistent memory off where policy permits. Keep the curated `AGENTS.md` under human review. Avoid replacing it with a generated overview from `/init`. For later development, verify recalled facts against the current checkout, schema and evaluation contract. Revisit stale entries after changes to grain, cutoff or metrics.
+
+- [Copilot Memory](https://docs.github.com/en/copilot/concepts/prompting-and-context/copilot-memory) distinguishes repository facts from user preferences that can follow you across repositories. Check both scopes and applicable admin settings. Interactive Copilot CLI's `/memory off` persists across interactive sessions on that machine. Verify IDE and project controls separately.
+- [Codex memories](https://developers.openai.com/codex/memories/) have separate controls for using existing memories and contributing to future ones. Check both on the active host. Where supported, use `/memories` to inspect chat settings. Verify the defaults before opening the review.
+
+For `/cold-audit` and `/hostile-check`, disable both memory directions, tools and automatic workspace context **before** starting a fresh review. A read-only session can still read files. If needed, paste reviewed instructions and evidence into an approved isolated client outside the project. Exclude author chat, handoff and logs. If isolation cannot be verified, use human review and record that limitation. Keep independent local tests in place.

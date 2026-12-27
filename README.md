@@ -94,7 +94,7 @@ python .ds-toolkit/ds_context_pack.py \
   --eval-note "pytest: 18 passed, 0 failed; slow-mover WAPE 0.41 -> 0.29, global WAPE 0.14 -> 0.14" \
   --with-skill cold-audit
 ```
-Review the packet locally before sharing. An omitted path, missing intent, missing invariants or missing evaluation note makes the audit INCOMPLETE. Review omitted files separately and verify the actual test run on the same revision. A typed note is self-reported. Use a [fresh isolated session](docs/client-notes.md). Clipboard copy is optional.
+Review the packet locally before sharing. Material omissions (including changes to `GRAIN_AND_JOINS.md`), missing intent, missing invariants or a missing evaluation note make the audit INCOMPLETE. Ordinary docs and lockfiles can be omitted. Compare against local changes and verify the test run on the same revision. A typed note is self-reported. Use a [fresh isolated session](docs/client-notes.md). See the [daily workflow](docs/daily-workflow.md) for optional `--context-lines N` and separate contract review.
 
 ---
 
